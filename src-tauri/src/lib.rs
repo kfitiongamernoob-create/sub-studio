@@ -42,6 +42,16 @@ fn load_model_presets(app: AppHandle) -> Vec<ModelPreset> {
     ModelPreset::load_all(&dir)
 }
 
+#[tauri::command]
+async fn check_app_update() -> Result<engine_manager::UpdateInfo, String> {
+    engine_manager::check_app_update().await
+}
+
+#[tauri::command]
+async fn download_and_run_update(app: AppHandle, url: String) -> Result<String, String> {
+    engine_manager::download_and_run_update(&app, &url).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
