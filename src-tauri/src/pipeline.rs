@@ -91,7 +91,7 @@ fn parse_srt(content: &str) -> Vec<SubtitleItem> {
     for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
         if lines.len() >= 3 {
-            if let Some((start, end)) = lines.split_once("-->") {
+            if let Some((start, end)) = lines.get(1).and_then(|s| s.split_once("-->")) {
                 let text = lines[2..].join("\n");
                 items.push(SubtitleItem {
                     id: items.len() + 1,
