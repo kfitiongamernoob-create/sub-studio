@@ -231,9 +231,7 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
         let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         archive.extract(dest_dir).map_err(|e| e.to_string())?;
     } else if name.ends_with(".7z") {
-        // ลำดับ 1: ใช้ 7z ของระบบ (เร็วและรองรับไฟล์ใหญ่ทุกแบบ)
         if !try_native_7z(archive_path, dest_dir) {
-            // ลำดับ 2: ลองใช้ tar (รองรับ .7z บน Windows 11 และบาง Linux)
             let tar_ok = std::process::Command::new("tar")
                 .arg("-xf")
                 .arg(archive_path)
@@ -245,18 +243,16 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
                 .map(|s| s.success())
                 .unwrap_or(false);
 
-            // ลำดับ 3: ใช้ sevenz-rust เป็นตัวสำรองสุดท้าย
             if !tar_ok {
                 sevenz_rust::decompress_file(archive_path, dest_dir).map_err(|e| {
                     format!(
-                        "แตกไฟล์ .7z ไม่สำเร็จ ({}) — บน Linux แนะนำให้ลง p7zip-full ด้วยคำสั่ง: sudo apt install -y p7zip-full แล้วกดติดตั้งใหม่ครับ",
+                        "แตกไฟล์ .7z ไม่สำเร็จ ({}) — บน Linux ให้รัน: sudo apt install -y p7zip-full แล้วกดติดตั้งใหม่ครับ",
                         e
                     )
                 })?;
             }
         }
     } else {
-        // รองรับ .tar.gz, .tgz, .tar.xz, .tar
         let st = std::process::Command::new("tar")
             .arg("-xf")
             .arg(archive_path)
