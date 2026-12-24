@@ -1,0 +1,76 @@
+name: Build SubStudio (Windows & Linux)
+
+on:
+  workflow_dispatch:       # กดสั่ง Build ด้วยตัวเองจากหน้าเว็บ GitHub ได้ทุกเมื่อ
+  push:
+    tags:
+      - 'v*'               # หรือ Build อัตโนมัติเมื่อออกเวอร์ชันใหม่ เช่น v1.0.0
+
+jobs:
+  build-app:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: '--bundles nsis'
+          - platform: ubuntu-22.04
+            args: '--bundles appimage,deb'
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install Linux Dependencies (Ubuntu only)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfontconfig1-dev \
+            libssl-dev
+
+      - name: Install Frontend Dependencies
+        run: npm install
+
+      - name: Build Tauri Installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'SubStudio v__VERSION__'
+          releaseBody: 'ดาวน์โหลดไฟล์ติดตั้งสำหรับ Windows (.exe) และ Linux (.AppImage / .deb) ด้านล่าง'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: Upload Build Artifacts (โหลดตรงจากหน้า Actions ได้ทันที)
+        uses: actions/upload-artifact@v4
+        with:
+          name: substudio-${{ matrix.platform }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
