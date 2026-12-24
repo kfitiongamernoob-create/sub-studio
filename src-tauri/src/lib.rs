@@ -22,6 +22,7 @@ async fn start_sub_and_translate(
     let whisper_bin = engine_manager::resolve_binary(&app, "whisper");
     let llama_bin = engine_manager::resolve_binary(&app, "llama");
     pipeline::run_transcribe_and_translate(
+        &app,
         &whisper_bin,
         &llama_bin,
         &video_path,
@@ -31,6 +32,11 @@ async fn start_sub_and_translate(
         translate,
     )
     .await
+}
+
+#[tauri::command]
+fn cancel_pipeline() {
+    pipeline::cancel_current_pipeline();
 }
 
 #[tauri::command]
@@ -93,21 +99,13 @@ async fn download_and_run_update(app: AppHandle, url: String) -> Result<String, 
 
 #[tauri::command]
 fn save_model_preset(app: AppHandle, preset: ModelPreset) -> Result<(), String> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("presets");
+    let dir = app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from(".")).join("presets");
     preset.save_to_disk(&dir)
 }
 
 #[tauri::command]
 fn load_model_presets(app: AppHandle) -> Vec<ModelPreset> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("presets");
+    let dir = app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from(".")).join("presets");
     ModelPreset::load_all(&dir)
 }
 
@@ -119,6 +117,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             start_sub_and_translate,
+            cancel_pipeline,
             export_video_manual,
             list_system_fonts,
             check_engines_status,
