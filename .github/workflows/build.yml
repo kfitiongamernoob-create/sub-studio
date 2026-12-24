@@ -1,10 +1,10 @@
 name: Build SubStudio (Windows & Linux)
 
 on:
-  workflow_dispatch:       # กดสั่ง Build ด้วยตัวเองจากหน้าเว็บ GitHub ได้ทุกเมื่อ
+  workflow_dispatch:
   push:
     tags:
-      - 'v*'               # หรือ Build อัตโนมัติเมื่อออกเวอร์ชันใหม่ เช่น v1.0.0
+      - 'v*'
 
 jobs:
   build-app:
@@ -29,7 +29,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: 'npm'
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -66,7 +65,7 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
-      - name: Upload Build Artifacts (โหลดตรงจากหน้า Actions ได้ทันที)
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: substudio-${{ matrix.platform }}
