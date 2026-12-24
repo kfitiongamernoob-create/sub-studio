@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import WaveSurfer from "wavesurfer.js";
-import { Upload, Sparkles, FileText, Play, Pause, Download, Save, FolderOpen, Cpu, Zap, Sliders, CheckCircle2 } from "lucide-react";
+import { Upload, Sparkles, FileText, Play, Pause, Download, Save, FolderOpen, Cpu, Zap, Sliders, CheckCircle2, CloudDownload, Wrench } from "lucide-react";
 
 interface SubtitleItem { id: number; start: string; end: string; original: string; translated: string; }
+interface EngineStatus { ffmpeg: boolean; whisper: boolean; llama: boolean; engines_dir: string; models_dir: string; }
+interface DownloadProgress { target: string; downloaded: number; total: number; percent: number; status: string; }
 interface ModelPreset {
   preset_name: string; engine_type: "normal" | "local_gguf" | "api"; model_path: string;
   api_url: string; api_key: string; api_model: string;
@@ -28,7 +31,15 @@ export default function App() {
   const [videoSrc, setVideoSrc] = useState("");
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [showEngineModal, setShowEngineModal] = useState(false);
   const [translateEnabled, setTranslateEnabled] = useState(true);
+
+  const [engines, setEngines] = useState<EngineStatus>({ ffmpeg: false, whisper: false, llama: false, engines_dir: "", models_dir: "" });
+  const [dlProgress, setDlProgress] = useState<DownloadProgress | null>(null);
+  const [installingEngine, setInstallingEngine] = useState<string>("");
+  const [modelUrlInput, setModelUrlInput] = useState("");
+  const [localModels, setLocalModels] = useState<string[]>([]);
+
   const [sourceLang, setSourceLang] = useState("en");
   const [whisperVad, setWhisperVad] = useState(true);
   const [whisperBeamSize, setWhisperBeamSize] = useState(5);
@@ -52,9 +63,17 @@ export default function App() {
   const waveformRef = useRef<HTMLDivElement | null>(null);
   const wavesurferRef = useRef<WaveSurfer | null>(null);
 
+  const refreshEnginesAndModels = () => {
+    invoke<EngineStatus>("check_engines_status").then(setEngines).catch(() => {});
+    invoke<string[]>("list_local_models").then(l => setLocalModels(l || [])).catch(() => {});
+  };
+
   useEffect(() => {
+    refreshEnginesAndModels();
     invoke<string[]>("list_system_fonts").then(f => { if (f?.length) setSystemFonts(f); }).catch(() => {});
     invoke<ModelPreset[]>("load_model_presets").then(l => setSavedPresets(l || [])).catch(() => {});
+    const unlisten = listen<DownloadProgress>("download-progress", e => setDlProgress(e.payload));
+    return () => { unlisten.then(fn => fn()); };
   }, []);
 
   useEffect(() => {
@@ -69,6 +88,28 @@ export default function App() {
       return () => ws.destroy();
     }
   }, [step, videoSrc]);
+
+  const handleInstallEngine = async (name: string) => {
+    setInstallingEngine(name); setDlProgress({ target: name, downloaded: 0, total: 0, percent: 0, status: "starting" });
+    try {
+      await invoke("install_engine", { engine: name });
+      refreshEnginesAndModels();
+    } catch (e) { alert("ติดตั้งไม่สำเร็จ: " + e); }
+    setInstallingEngine(""); setDlProgress(null);
+  };
+
+  const handleDownloadModelUrl = async () => {
+    if (!modelUrlInput.trim()) return alert("กรุณาวางลิงก์ไฟล์โมเดล .gguf ก่อน");
+    setInstallingEngine("model"); setDlProgress({ target: "model", downloaded: 0, total: 0, percent: 0, status: "starting" });
+    try {
+      const savedPath = await invoke<string>("download_model_from_url", { url: modelUrlInput.trim() });
+      setPreset({ ...preset, model_path: savedPath });
+      setModelUrlInput("");
+      refreshEnginesAndModels();
+      alert("ดาวน์โหลดโมเดลเสร็จเรียบร้อยและเลือกใช้งานให้แล้วครับ!");
+    } catch (e) { alert("ดาวน์โหลดโมเดลไม่สำเร็จ: " + e); }
+    setInstallingEngine(""); setDlProgress(null);
+  };
 
   const handleSelectVideo = async () => {
     const selected = await open({ multiple: false, filters: [{ name: "Video", extensions: ["mp4", "mkv", "mov", "avi", "webm"] }] });
@@ -116,22 +157,29 @@ export default function App() {
     } catch (err) { setExportStatus("Export ผิดพลาด: " + err); }
   };
 
+  const allReady = engines.ffmpeg && engines.whisper && engines.llama;
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
       <header className="h-14 border-b border-slate-800 px-6 flex items-center justify-between bg-slate-900/70">
         <div className="flex items-center gap-2 font-bold text-lg text-indigo-400">
-          <Sparkles className="w-5 h-5" /><span>SubStudio</span>
+          <Sparkles className="w-5 h-5" /><span>SubStudio v0.2</span>
         </div>
-        {step === "editor" && (
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-emerald-400 flex items-center gap-1">
-              <CheckCircle2 className="w-4 h-4" /> แปลแล้ว {totalWords} คำ ({subtitles.length} ประโยค)
-            </span>
-            <button onClick={() => setShowExportModal(true)} className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm flex items-center gap-2">
-              <Download className="w-4 h-4" /> Export วิดีโอ
-            </button>
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          <button onClick={() => setShowEngineModal(true)} className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border ${allReady ? "bg-emerald-950/60 border-emerald-700 text-emerald-300" : "bg-amber-950/60 border-amber-600 text-amber-300"}`}>
+            <Wrench className="w-3.5 h-3.5" /> {allReady ? "เครื่องมือพร้อมใช้งาน (3/3)" : "ตั้งค่า/โหลดเครื่องมืออัตโนมัติ"}
+          </button>
+          {step === "editor" && (
+            <>
+              <span className="text-sm text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="w-4 h-4" /> แปลแล้ว {totalWords} คำ ({subtitles.length} ประโยค)
+              </span>
+              <button onClick={() => setShowExportModal(true)} className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm flex items-center gap-2">
+                <Download className="w-4 h-4" /> Export วิดีโอ
+              </button>
+            </>
+          )}
+        </div>
       </header>
 
       {step === "drop" && (
@@ -209,6 +257,45 @@ export default function App() {
         </main>
       )}
 
+      {/* ENGINE 1-CLICK INSTALLER MODAL */}
+      {showEngineModal && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-lg p-6 space-y-4">
+            <div className="flex justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-lg font-bold flex items-center gap-2"><Wrench className="w-5 h-5 text-indigo-400" /> ติดตั้งเครื่องมืออัตโนมัติในแอป</h3>
+              <button onClick={() => setShowEngineModal(false)}>✕</button>
+            </div>
+            {[
+              { id: "ffmpeg", name: "FFmpeg (Export วิดีโอ GPU/CPU)", ok: engines.ffmpeg },
+              { id: "whisper", name: "Faster-Whisper-XXL (ถอดเสียง large-v3)", ok: engines.whisper },
+              { id: "llama", name: "llama-server (รันโมเดล .gguf บน GPU)", ok: engines.llama },
+            ].map(item => (
+              <div key={item.id} className="flex items-center justify-between p-3 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div>
+                  <div className="font-medium text-sm">{item.name}</div>
+                  <div className={`text-xs ${item.ok ? "text-emerald-400" : "text-amber-400"}`}>{item.ok ? "ติดตั้งพร้อมใช้งานแล้ว" : "ยังไม่ได้ติดตั้ง"}</div>
+                </div>
+                <button disabled={!!installingEngine} onClick={() => handleInstallEngine(item.id)} className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-semibold">
+                  {installingEngine === item.id ? "กำลังติดตั้ง..." : item.ok ? "โหลดใหม่" : "ติดตั้งอัตโนมัติ"}
+                </button>
+              </div>
+            ))}
+            {dlProgress && (
+              <div className="p-3 rounded-xl bg-slate-950 border border-indigo-500/40 space-y-1.5">
+                <div className="flex justify-between text-xs">
+                  <span>{dlProgress.status === "extracting" ? "กำลังแตกไฟล์..." : `กำลังดาวน์โหลด (${dlProgress.target})`}</span>
+                  <span>{dlProgress.percent.toFixed(1)}% ({(dlProgress.downloaded / 1048576).toFixed(1)} MB)</span>
+                </div>
+                <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-full bg-indigo-500 transition-all" style={{ width: `${Math.min(100, dlProgress.percent)}%` }} />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* CONFIG & MODEL DOWNLOADER MODAL */}
       {showConfigModal && (
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4">
@@ -239,11 +326,34 @@ export default function App() {
                   ))}
                 </div>
                 {preset.engine_type === "local_gguf" && (
-                  <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800 space-y-2">
+                  <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800 space-y-3">
+                    {localModels.length > 0 && (
+                      <select value={preset.model_path} onChange={e => setPreset({ ...preset, model_path: e.target.value })} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm">
+                        <option value="">-- เลือกโมเดลที่ดาวน์โหลดไว้ในแอป --</option>
+                        {localModels.map(m => <option key={m} value={m}>{m.split(/[\\/]/).pop()}</option>)}
+                      </select>
+                    )}
                     <div className="flex gap-2">
-                      <input readOnly value={preset.model_path} placeholder="เลือกไฟล์โมเดล .gguf" className="flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm" />
-                      <button onClick={handleSelectModelFile} className="px-3 py-1.5 bg-slate-700 rounded text-sm flex items-center gap-1"><FolderOpen className="w-4 h-4" /> เลือกไฟล์</button>
+                      <input readOnly value={preset.model_path} placeholder="หรือเลือกไฟล์ .gguf จากในเครื่อง..." className="flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm" />
+                      <button onClick={handleSelectModelFile} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded text-sm flex items-center gap-1"><FolderOpen className="w-4 h-4" /> เลือกไฟล์เอง</button>
                     </div>
+                    <div className="flex gap-2">
+                      <input value={modelUrlInput} onChange={e => setModelUrlInput(e.target.value)} placeholder="หรือวางลิงก์ดาวน์โหลดตรง (.gguf จาก Hugging Face)..." className="flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm" />
+                      <button disabled={!!installingEngine} onClick={handleDownloadModelUrl} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded text-sm flex items-center gap-1">
+                        <CloudDownload className="w-4 h-4" /> {installingEngine === "model" ? "กำลังโหลด..." : "โหลดจากลิงก์"}
+                      </button>
+                    </div>
+                    {dlProgress && dlProgress.target === "model" && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs text-emerald-400">
+                          <span>กำลังดาวน์โหลดโมเดล...</span>
+                          <span>{dlProgress.percent.toFixed(1)}% ({(dlProgress.downloaded / 1048576).toFixed(1)} MB)</span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                          <div className="h-full bg-emerald-500 transition-all" style={{ width: `${Math.min(100, dlProgress.percent)}%` }} />
+                        </div>
+                      </div>
+                    )}
                     <div className="grid grid-cols-4 gap-2 text-xs">
                       <input type="number" value={preset.gpu_layers} onChange={e => setPreset({ ...preset, gpu_layers: Number(e.target.value) })} className="bg-slate-800 rounded px-2 py-1.5" placeholder="GPU Layers" />
                       <input type="number" value={preset.context_length} onChange={e => setPreset({ ...preset, context_length: Number(e.target.value) })} className="bg-slate-800 rounded px-2 py-1.5" placeholder="Context" />
