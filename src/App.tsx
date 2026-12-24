@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import WaveSurfer from "wavesurfer.js";
 import {
-  Upload, Sparkles, FileText, Play, Pause, Download, Save,
+  Upload, Sparkles, FileText, Play, Pause, Download, Save, ArrowLeft,
   FolderOpen, Cpu, Zap, Sliders, CheckCircle2, CloudDownload, Wrench, RefreshCw,
 } from "lucide-react";
 
@@ -203,8 +203,18 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
       <header className="h-14 border-b border-slate-800 px-6 flex items-center justify-between bg-slate-900/70">
-        <div className="flex items-center gap-2 font-bold text-lg text-indigo-400">
-          <Sparkles className="w-5 h-5" /><span>SubStudio v0.2.4</span>
+        <div className="flex items-center gap-3">
+          {step === "editor" && (
+            <button
+              onClick={() => { videoRef.current?.pause(); setIsPlaying(false); setStep("drop"); }}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> ย้อนกลับ
+            </button>
+          )}
+          <div className="flex items-center gap-2 font-bold text-lg text-indigo-400">
+            <Sparkles className="w-5 h-5" /><span>SubStudio v0.2.5</span>
+          </div>
         </div>
         <div className="flex items-center gap-3">
           <button disabled={checkingUpdate} onClick={handleCheckUpdate}
@@ -233,7 +243,8 @@ export default function App() {
 
       {step === "drop" && (
         <main className="flex-1 flex flex-col items-center justify-center p-8">
-          <div onClick={handleSelectVideo} className="w-full max-w-2xl border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-2xl p-12 flex flex-col items-center cursor-pointer bg-slate-900/40">
+          <div onClick={handleSelectVideo}
+            className="w-full max-w-2xl border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-2xl p-12 flex flex-col items-center cursor-pointer bg-slate-900/40">
             <Upload className="w-14 h-14 text-indigo-400 mb-4" />
             <h2 className="text-xl font-semibold mb-1">{videoPath ? "เลือกวิดีโอแล้ว:" : "คลิกเพื่อเลือกไฟล์วิดีโอ"}</h2>
             <p className="text-sm text-slate-400 break-all">{videoPath || "รองรับ MP4, MKV, MOV, AVI, WEBM"}</p>
@@ -402,7 +413,7 @@ export default function App() {
                   <button onClick={handleSavePreset} className="px-3 py-2 rounded bg-indigo-600 text-sm flex items-center gap-1"><Save className="w-4 h-4" /> เซฟพรีเซ็ต</button>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
-                  {[{ id: "normal", label: "แปลปกติ" }, { id: "local_gguf", label: "โมเดลในเครื่อง (.gguf)" }, { id: "api", label: "Local / Cloud API" }].map((o) => (
+                  {[{ id: "normal", label: "แปลปกติ (ฟรี)" }, { id: "local_gguf", label: "โมเดลในเครื่อง (.gguf)" }, { id: "api", label: "Local / Cloud API" }].map((o) => (
                     <button key={o.id} onClick={() => setPreset({ ...preset, engine_type: o.id as any })}
                       className={`py-2 rounded text-sm border ${preset.engine_type === o.id ? "bg-indigo-600 border-indigo-400" : "bg-slate-800 border-slate-700"}`}>{o.label}</button>
                   ))}
