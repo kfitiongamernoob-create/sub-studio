@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
-const APP_VERSION: &str = "0.2.2";
+const APP_VERSION: &str = "0.2.3";
 const GITHUB_REPO: &str = "kfitiongamernoob-create/sub-studio";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,7 +119,7 @@ pub fn list_downloaded_models(app: &AppHandle) -> Vec<String> {
 }
 
 async fn stream_download(app: &AppHandle, target: &str, url: &str, dest: &Path) -> Result<(), String> {
-    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.2").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.3").build().map_err(|e| e.to_string())?;
     let resp = client.get(url).send().await.map_err(|e| format!("ดาวน์โหลดไม่สำเร็จ: {}", e))?;
     if !resp.status().is_success() {
         return Err(format!("เซิร์ฟเวอร์ตอบกลับสถานะผิดพลาด: {}", resp.status()));
@@ -195,8 +195,16 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_archive_file(lower: &str) -> bool {
+    lower.ends_with(".zip")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar.xz")
+        || lower.ends_with(".7z")
+}
+
 async fn find_github_asset_candidates(api_url: &str, candidates: &[&[&str]]) -> Result<(String, String), String> {
-    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.2").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.3").build().map_err(|e| e.to_string())?;
     let json: serde_json::Value = client.get(api_url).send().await
         .map_err(|e| format!("เชื่อมต่อ GitHub ไม่สำเร็จ: {}", e))?
         .json().await.map_err(|e| format!("อ่านข้อมูล Release ไม่สำเร็จ: {}", e))?;
@@ -208,7 +216,15 @@ async fn find_github_asset_candidates(api_url: &str, candidates: &[&[&str]]) -> 
                 for asset in assets {
                     if let (Some(name), Some(url)) = (asset["name"].as_str(), asset["browser_download_url"].as_str()) {
                         let lower = name.to_lowercase();
-                        if lower.ends_with(".sha256") || lower.contains("cudart") { continue; }
+                        if !is_archive_file(&lower)
+                            || lower.contains("cudart")
+                            || lower.contains("arm64")
+                            || lower.contains("aarch64")
+                            || lower.contains("s390x")
+                            || lower.contains("riscv")
+                        {
+                            continue;
+                        }
                         if keys.iter().all(|k| lower.contains(&k.to_lowercase())) {
                             return Ok((name.to_string(), url.to_string()));
                         }
@@ -229,20 +245,40 @@ pub async fn install_engine(app: &AppHandle, engine: &str) -> Result<String, Str
         }
         "llama" => {
             let candidates: Vec<&[&str]> = if is_win {
-                vec![&["win", "vulkan", "x64", ".zip"], &["win", "cuda", "x64", ".zip"], &["win", "x64", ".zip"]]
+                vec![
+                    &["win", "vulkan", "x64"],
+                    &["win", "cuda", "x64"],
+                    &["win", "avx2", "x64"],
+                    &["win", "x64"],
+                ]
             } else {
-                vec![&["ubuntu", "vulkan", "x64", ".tar.gz"], &["ubuntu", "x64", ".tar.gz"], &["linux", "x64", ".tar.gz"], &["ubuntu", "x64", ".zip"]]
+                vec![
+                    &["ubuntu", "vulkan", "x64"],
+                    &["ubuntu", "vulkan", "x86_64"],
+                    &["ubuntu", "x64"],
+                    &["ubuntu", "x86_64"],
+                    &["linux", "vulkan", "x64"],
+                    &["linux", "x64"],
+                    &["linux", "x86_64"],
+                    &["ubuntu"],
+                ]
             };
-            let (n, u) = find_github_asset_candidates("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest", &candidates).await?;
+            let (n, u) = find_github_asset_candidates(
+                "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5",
+                &candidates,
+            ).await?;
             (n, u, "llama")
         }
         "whisper" => {
             let candidates: Vec<&[&str]> = if is_win {
-                vec![&["faster-whisper-xxl", "windows", ".7z"], &["faster-whisper-xxl", "win", ".7z"]]
+                vec![&["faster-whisper-xxl", "windows"], &["faster-whisper-xxl", "win"]]
             } else {
-                vec![&["faster-whisper-xxl", "linux", ".7z"], &["faster-whisper-xxl", "linux", ".tar"]]
+                vec![&["faster-whisper-xxl", "linux"]]
             };
-            let (n, u) = find_github_asset_candidates("https://api.github.com/repos/Purfview/whisper-standalone-win/releases", &candidates).await?;
+            let (n, u) = find_github_asset_candidates(
+                "https://api.github.com/repos/Purfview/whisper-standalone-win/releases",
+                &candidates,
+            ).await?;
             (n, u, "whisper")
         }
         _ => return Err("ไม่รู้จักเครื่องมือที่ระบุ".into()),
@@ -284,10 +320,9 @@ pub async fn download_model_from_url(app: &AppHandle, url: &str) -> Result<Strin
     Ok(dest.to_string_lossy().to_string())
 }
 
-// --- ระบบเช็กอัปเดตและดาวน์โหลดเวอร์ชันใหม่ ---
 pub async fn check_app_update() -> Result<UpdateInfo, String> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
-    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.2").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.3").build().map_err(|e| e.to_string())?;
     let resp = client.get(&url).send().await.map_err(|e| format!("เช็กอัปเดตไม่สำเร็จ: {}", e))?;
     if !resp.status().is_success() {
         return Err("ยังไม่มีเวอร์ชันที่เผยแพร่ (Release) บน GitHub หรือ Repo ตั้งเป็น Private อยู่ครับ".into());
