@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
-const APP_VERSION: &str = "0.2.3a1";
+const APP_VERSION: &str = "0.2.4";
 const GITHUB_REPO: &str = "kfitiongamernoob-create/sub-studio";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
