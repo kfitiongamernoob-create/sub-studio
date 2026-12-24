@@ -2,7 +2,7 @@ use crate::presets::ModelPreset;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,8 +78,7 @@ fn parse_srt(content: &str) -> Vec<SubtitleItem> {
     for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
         if lines.len() >= 3 {
-            let time_line = lines[1];
-            if let Some((start, end)) = time_line.split_once("-->") {
+            if let Some((start, end)) = lines.split_once("-->") {
                 let text = lines[2..].join("\n");
                 items.push(SubtitleItem {
                     id: items.len() + 1,
@@ -94,11 +93,15 @@ fn parse_srt(content: &str) -> Vec<SubtitleItem> {
     items
 }
 
-fn find_first_srt(dir: &PathBuf) -> Option<PathBuf> {
+fn find_first_srt(dir: &Path) -> Option<PathBuf> {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("srt")).unwrap_or(false) {
+            if p.is_dir() {
+                if let Some(found) = find_first_srt(&p) {
+                    return Some(found);
+                }
+            } else if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("srt")).unwrap_or(false) {
                 return Some(p);
             }
         }
@@ -123,7 +126,7 @@ pub async fn run_transcribe_and_translate(
     let out_dir = std::env::temp_dir().join(format!("substudio_srt_{}", ts));
     fs::create_dir_all(&out_dir).map_err(|e| format!("สร้างโฟลเดอร์ชั่วคราวไม่ได้: {}", e))?;
 
-    emit_progress(app, 5.0, "ขั้นที่ 1/3: กำลังเตรียมถอดเสียงด้วย Whisper (GPU)...", "กำลังเริ่มต้น Faster-Whisper-XXL...");
+    emit_progress(app, 5.0, "ขั้นที่ 1/3: กำลังเตรียมถอดเสียงด้วย Whisper (GPU)...", "เริ่มต้น Faster-Whisper-XXL...");
 
     let w_bin = whisper_bin.to_string();
     let v_path = video_path.to_string();
@@ -139,41 +142,55 @@ pub async fn run_transcribe_and_translate(
             .args(["--output_format", "srt"])
             .arg("--output_dir")
             .arg(&o_dir);
-
         for a in whisper_args {
             cmd.arg(a);
         }
-
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
         let mut child = cmd.spawn().map_err(|e| format!("เรียกใช้ Whisper ไม่ได้: {}", e))?;
         ACTIVE_PID.store(child.id(), Ordering::SeqCst);
 
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            let app_err = app_clone.clone();
+            std::thread::spawn(move || {
+                let mut last_err = String::new();
+                for line in BufReader::new(stderr).lines().flatten() {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        last_err = t.to_string();
+                        emit_progress(&app_err, 25.0, "ขั้นที่ 1/3: กำลังถอดเสียง (GPU)...", t);
+                    }
+                }
+                last_err
+            })
+        });
+
         let mut pct = 10.0_f64;
         if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().flatten() {
+            for line in BufReader::new(stdout).lines().flatten() {
                 if CANCEL_FLAG.load(Ordering::SeqCst) {
                     let _ = child.kill();
                     return Err("ผู้ใช้ยกเลิกการทำงาน".into());
                 }
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
+                let t = line.trim();
+                if !t.is_empty() {
                     if pct < 48.0 {
                         pct += 0.4;
                     }
-                    emit_progress(&app_clone, pct, "ขั้นที่ 1/3: กำลังถอดเสียง (GPU)...", trimmed);
+                    emit_progress(&app_clone, pct, "ขั้นที่ 1/3: กำลังถอดเสียง (GPU)...", t);
                 }
             }
         }
 
         let status = child.wait().map_err(|e| e.to_string())?;
         ACTIVE_PID.store(0, Ordering::SeqCst);
+        let last_err = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
 
         if CANCEL_FLAG.load(Ordering::SeqCst) {
             return Err("ผู้ใช้ยกเลิกการทำงาน".into());
         }
         if !status.success() {
-            return Err("ถอดเสียงไม่สำเร็จ (Whisper จบการทำงานผิดพลาด)".into());
+            return Err(format!("ถอดเสียงไม่สำเร็จ: {}", last_err));
         }
         Ok(())
     })
@@ -184,10 +201,8 @@ pub async fn run_transcribe_and_translate(
 
     emit_progress(app, 50.0, "ขั้นที่ 2/3: เคลียร์ VRAM และอ่านไฟล์ซับไตเติล...", "ถอดเสียงเสร็จสมบูรณ์ กำลังอ่านไฟล์ .srt");
 
-    let srt_path = find_first_srt(&out_dir)
-        .ok_or_else(|| "ไม่พบไฟล์ .srt หลังถอดเสียงเสร็จ".to_string())?;
-    let srt_content = fs::read_to_string(&srt_path)
-        .map_err(|e| format!("อ่านไฟล์ SRT ไม่ได้: {}", e))?;
+    let srt_path = find_first_srt(&out_dir).ok_or_else(|| "ไม่พบไฟล์ .srt หลังถอดเสียงเสร็จ".to_string())?;
+    let srt_content = fs::read_to_string(&srt_path).map_err(|e| format!("อ่านไฟล์ SRT ไม่ได้: {}", e))?;
     let _ = fs::remove_dir_all(&out_dir);
 
     let mut subtitles = parse_srt(&srt_content);
@@ -198,7 +213,6 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    // --- ขั้นที่ 3: แปลภาษา ---
     emit_progress(app, 55.0, "ขั้นที่ 3/3: กำลังเตรียมระบบแปลภาษา...", "กำลังเชื่อมต่อโมเดลแปลภาษา...");
 
     let mut llama_child_pid: u32 = 0;
@@ -222,9 +236,8 @@ pub async fn run_transcribe_and_translate(
         llama_child_pid = child.id();
         ACTIVE_PID.store(llama_child_pid, Ordering::SeqCst);
 
-        // รอให้ llama-server พร้อมทำงาน
         let client = reqwest::Client::new();
-        for _ in 0..30 {
+        for _ in 0..40 {
             if CANCEL_FLAG.load(Ordering::SeqCst) {
                 kill_pid(llama_child_pid);
                 return Err("ผู้ใช้ยกเลิกการทำงาน".into());
@@ -280,10 +293,9 @@ pub async fn run_transcribe_and_translate(
         }
     }
 
-    // เคลียร์ VRAM หลังแปลเสร็จ
     kill_pid(llama_child_pid);
     ACTIVE_PID.store(0, Ordering::SeqCst);
-
     emit_progress(app, 100.0, "เสร็จสมบูรณ์! เคลียร์ VRAM เรียบร้อย", "กำลังเปิดหน้าแก้ไขซับไตเติล...");
+
     Ok(PipelineResult { subtitles, total_words })
 }
