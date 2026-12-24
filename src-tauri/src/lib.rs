@@ -1,45 +1,84 @@
-mod presets; mod pipeline; mod exporter; mod fonts; mod engine_manager;
-use presets::ModelPreset; use pipeline::SubtitleItem; use exporter::SubtitleStyle;
-use std::path::PathBuf; use tauri::{AppHandle, Manager};
+mod presets;
+mod pipeline;
+mod exporter;
+mod fonts;
+mod engine_manager;
+
+use exporter::SubtitleStyle;
+use pipeline::SubtitleItem;
+use presets::ModelPreset;
+use std::path::PathBuf;
+use tauri::{AppHandle, Manager};
 
 #[tauri::command]
-async fn start_sub_and_translate(app: AppHandle, video_path: String, source_lang: String, whisper_args: Vec<String>, preset: ModelPreset, translate: bool) -> Result<pipeline::PipelineResult, String> {
+async fn start_sub_and_translate(
+    app: AppHandle,
+    video_path: String,
+    source_lang: String,
+    whisper_args: Vec<String>,
+    preset: ModelPreset,
+    translate: bool,
+) -> Result<pipeline::PipelineResult, String> {
     let whisper_bin = engine_manager::resolve_binary(&app, "whisper");
     let llama_bin = engine_manager::resolve_binary(&app, "llama");
-    pipeline::run_transcribe_and_translate(&whisper_bin, &llama_bin, &video_path, &source_lang, whisper_args, &preset, translate).await
+    pipeline::run_transcribe_and_translate(
+        &whisper_bin,
+        &llama_bin,
+        &video_path,
+        &source_lang,
+        whisper_args,
+        &preset,
+        translate,
+    )
+    .await
 }
 
 #[tauri::command]
-async fn export_video_manual(app: AppHandle, video_path: String, subtitles: Vec<SubtitleItem>, output_path: String, use_gpu: bool, encoder_preset: String, style: SubtitleStyle) -> Result<String, String> {
+async fn export_video_manual(
+    app: AppHandle,
+    video_path: String,
+    subtitles: Vec<SubtitleItem>,
+    output_path: String,
+    use_gpu: bool,
+    encoder_preset: String,
+    style: SubtitleStyle,
+) -> Result<String, String> {
     let ffmpeg_bin = engine_manager::resolve_binary(&app, "ffmpeg");
-    exporter::run_ffmpeg_export(&ffmpeg_bin, &video_path, &subtitles, &output_path, use_gpu, &encoder_preset, &style).await
+    exporter::run_ffmpeg_export(
+        &ffmpeg_bin,
+        &video_path,
+        &subtitles,
+        &output_path,
+        use_gpu,
+        &encoder_preset,
+        &style,
+    )
+    .await
 }
 
 #[tauri::command]
-fn list_system_fonts() -> Vec<String> { fonts::get_installed_fonts() }
-
-#[tauri::command]
-fn check_engines_status(app: AppHandle) -> engine_manager::EngineStatus { engine_manager::get_status(&app) }
-
-#[tauri::command]
-async fn install_engine(app: AppHandle, engine: String) -> Result<String, String> { engine_manager::install_engine(&app, &engine).await }
-
-#[tauri::command]
-async fn download_model_from_url(app: AppHandle, url: String) -> Result<String, String> { engine_manager::download_model_from_url(&app, &url).await }
-
-#[tauri::command]
-fn list_local_models(app: AppHandle) -> Vec<String> { engine_manager::list_downloaded_models(&app) }
-
-#[tauri::command]
-fn save_model_preset(app: AppHandle, preset: ModelPreset) -> Result<(), String> {
-    let dir = app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from(".")).join("presets");
-    preset.save_to_disk(&dir)
+fn list_system_fonts() -> Vec<String> {
+    fonts::get_installed_fonts()
 }
 
 #[tauri::command]
-fn load_model_presets(app: AppHandle) -> Vec<ModelPreset> {
-    let dir = app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from(".")).join("presets");
-    ModelPreset::load_all(&dir)
+fn check_engines_status(app: AppHandle) -> engine_manager::EngineStatus {
+    engine_manager::get_status(&app)
+}
+
+#[tauri::command]
+async fn install_engine(app: AppHandle, engine: String) -> Result<String, String> {
+    engine_manager::install_engine(&app, &engine).await
+}
+
+#[tauri::command]
+async fn download_model_from_url(app: AppHandle, url: String) -> Result<String, String> {
+    engine_manager::download_model_from_url(&app, &url).await
+}
+
+#[tauri::command]
+fn list_local_models(app: AppHandle) -> Vec<String> {
+    engine_manager::list_downloaded_models(&app)
 }
 
 #[tauri::command]
@@ -52,6 +91,26 @@ async fn download_and_run_update(app: AppHandle, url: String) -> Result<String, 
     engine_manager::download_and_run_update(&app, &url).await
 }
 
+#[tauri::command]
+fn save_model_preset(app: AppHandle, preset: ModelPreset) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("presets");
+    preset.save_to_disk(&dir)
+}
+
+#[tauri::command]
+fn load_model_presets(app: AppHandle) -> Vec<ModelPreset> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("presets");
+    ModelPreset::load_all(&dir)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -59,9 +118,18 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
-            start_sub_and_translate, export_video_manual, list_system_fonts,
-            check_engines_status, install_engine, download_model_from_url, list_local_models,
-            save_model_preset, load_model_presets
+            start_sub_and_translate,
+            export_video_manual,
+            list_system_fonts,
+            check_engines_status,
+            install_engine,
+            download_model_from_url,
+            list_local_models,
+            check_app_update,
+            download_and_run_update,
+            save_model_preset,
+            load_model_presets
         ])
-        .run(tauri::generate_context!()).expect("error running SubStudio");
+        .run(tauri::generate_context!())
+        .expect("error running SubStudio");
 }
