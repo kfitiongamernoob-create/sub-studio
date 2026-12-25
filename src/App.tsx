@@ -20,16 +20,17 @@ interface ModelPreset {
   gpu_layers: number; context_length: number; flash_attention: boolean;
   kv_cache_type: string; batch_size: number; cpu_threads: number;
   temperature: number; top_p: number; top_k: number; min_p: number;
-  repeat_penalty: number; mode: "Fast" | "DeepThink"; system_prompt: string;
+  repeat_penalty: number; enable_thinking: boolean;
+  mode: "Fast" | "DeepThink"; system_prompt: string;
 }
 
 const DEFAULT_PRESET: ModelPreset = {
-  preset_name: "Default Thai Natural", engine_type: "local_gguf", model_path: "",
+  preset_name: "LM Studio Exact", engine_type: "local_gguf", model_path: "",
   api_url: "http://127.0.0.1:1234/v1/chat/completions", api_key: "", api_model: "local-model",
   gpu_layers: 37, context_length: 4096, flash_attention: true, kv_cache_type: "q8_0",
-  batch_size: 512, cpu_threads: 8, temperature: 0.65, top_p: 0.92, top_k: 40, min_p: 0.05,
-  repeat_penalty: 1.12, mode: "DeepThink",
-  system_prompt: "คุณคือนักแปลซับไตเติลมืออาชีพ แปลเป็นภาษาไทยพูดที่กระชับ ลื่นไหล เร้าใจ และถึงอารมณ์เหมือนบทพากย์หนังโรง",
+  batch_size: 512, cpu_threads: 8, temperature: 0.1, top_p: 0.95, top_k: 40, min_p: 0.05,
+  repeat_penalty: 1.1, enable_thinking: true, mode: "DeepThink",
+  system_prompt: "คุณคือนักแปลซับไตเติลมืออาชีพ แปลเป็นภาษาไทยพูดที่กระชับ ลื่นไหล เป็นธรรมชาติ และตรงบริบท",
 };
 
 function srtTimeToSec(t: string): number {
@@ -267,7 +268,7 @@ export default function App() {
     const path = await save({ defaultPath: videoPath ? videoPath.replace(/\.[^/.]+$/, ".subproj.json") : "project.subproj.json", filters: [{ name: "SubStudio Project", extensions: ["json"] }] });
     if (!path) return;
     const payload = {
-      version: "0.5.1", videoPath, subtitles, totalWords, preset,
+      version: "0.5.2", videoPath, subtitles, totalWords, preset,
       style: { fontName, fontSize, fontColor, outlineColor, subBold, subItalic, outlineWidth, subShadow, subBgBox, subAlign, marginV, marginH },
     };
     try { await invoke("save_text_file", { path, content: JSON.stringify(payload, null, 2) }); alert("บันทึกโปรเจกต์เรียบร้อยแล้วครับ!"); }
@@ -426,7 +427,7 @@ export default function App() {
               <Sparkles className="w-4 h-4 text-white" />
             </div>
             <span className="bg-gradient-to-r from-white via-indigo-200 to-violet-300 bg-clip-text text-transparent">SubStudio</span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.1 PRO</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.2 PRO</span>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -688,6 +689,18 @@ export default function App() {
                     <button onClick={handleSelectModelFile} className="px-3 py-2 bg-white/10 hover:bg-white/15 rounded-lg">เลือกไฟล์</button>
                   </div>
                 )}
+                {preset.engine_type !== "normal" && (
+                  <div className="flex items-center justify-between gap-4 bg-slate-950/60 px-3.5 py-2.5 rounded-xl border border-white/10 text-xs">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={preset.enable_thinking} onChange={(e) => setPreset({ ...preset, enable_thinking: e.target.checked })} className="accent-indigo-500 w-4 h-4" />
+                      <span className="font-medium text-indigo-200">🧠 Enable Thinking (คิดก่อนแปลแบบ LM Studio)</span>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <span className="text-slate-400">Temp:</span>
+                      <input type="number" step="0.05" min="0" max="2" value={preset.temperature} onChange={(e) => setPreset({ ...preset, temperature: Number(e.target.value) })} className="w-16 border border-white/10 rounded-lg px-2 py-1 text-center" />
+                    </label>
+                  </div>
+                )}
                 <textarea rows={2} value={preset.system_prompt} onChange={(e) => setPreset({ ...preset, system_prompt: e.target.value })} className="w-full border border-white/10 rounded-xl p-2.5 text-xs" placeholder="System Prompt..." />
                 <div className="flex justify-end gap-2">
                   <button onClick={() => setShowQuickTransModal(false)} className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs">ยกเลิก</button>
@@ -788,7 +801,7 @@ export default function App() {
             {translateEnabled && (
               <div className="space-y-3">
                 <div className="flex gap-2">
-                  <select onChange={(e) => { const f = savedPresets.find((p) => p.preset_name === e.target.value); if (f) setPreset(f); }} className="flex-1 border border-white/10 rounded-xl px-3 py-2 text-sm">
+                  <select onChange={(e) => { const f = savedPresets.find((p) => p.preset_name === e.target.value); if (f) setPreset({ ...DEFAULT_PRESET, ...f }); }} className="flex-1 border border-white/10 rounded-xl px-3 py-2 text-sm">
                     <option value="">-- โหลดพรีเซ็ต --</option>
                     {savedPresets.map((p) => <option key={p.preset_name} value={p.preset_name}>{p.preset_name}</option>)}
                   </select>
@@ -801,6 +814,18 @@ export default function App() {
                       className={`py-2 rounded-xl text-sm border transition ${preset.engine_type === o.id ? "bg-indigo-600 border-indigo-400" : "bg-white/5 border-white/10"}`}>{o.label}</button>
                   ))}
                 </div>
+                {preset.engine_type !== "normal" && (
+                  <div className="flex items-center justify-between gap-4 bg-indigo-950/35 px-4 py-2.5 rounded-2xl border border-indigo-400/25 text-xs">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={preset.enable_thinking} onChange={(e) => setPreset({ ...preset, enable_thinking: e.target.checked })} className="accent-indigo-500 w-4 h-4" />
+                      <span className="font-semibold text-indigo-200">🧠 Enable Thinking (เปิด/ปิดโหมดคิดก่อนตอบแบบ LM Studio)</span>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <span className="text-slate-300 font-medium">Temperature:</span>
+                      <input type="number" step="0.05" min="0" max="2" value={preset.temperature} onChange={(e) => setPreset({ ...preset, temperature: Number(e.target.value) })} className="w-20 border border-indigo-400/30 rounded-lg px-2 py-1 text-center font-mono" />
+                    </label>
+                  </div>
+                )}
                 {preset.engine_type === "local_gguf" && (
                   <div className="bg-slate-950/60 p-3.5 rounded-2xl border border-white/10 space-y-3">
                     {localModels.length > 0 && (
@@ -828,7 +853,6 @@ export default function App() {
                         <label className="space-y-1"><span className="text-slate-400">Context</span><input type="number" value={preset.context_length} onChange={(e) => setPreset({ ...preset, context_length: Number(e.target.value) })} className="w-full border border-white/10 rounded-lg px-2 py-1.5" /></label>
                         <label className="space-y-1"><span className="text-slate-400">Batch Size</span><input type="number" value={preset.batch_size} onChange={(e) => setPreset({ ...preset, batch_size: Number(e.target.value) })} className="w-full border border-white/10 rounded-lg px-2 py-1.5" /></label>
                         <label className="space-y-1"><span className="text-slate-400">CPU Threads</span><input type="number" value={preset.cpu_threads} onChange={(e) => setPreset({ ...preset, cpu_threads: Number(e.target.value) })} className="w-full border border-white/10 rounded-lg px-2 py-1.5" /></label>
-                        <label className="space-y-1"><span className="text-slate-400">Temp</span><input type="number" step="0.05" value={preset.temperature} onChange={(e) => setPreset({ ...preset, temperature: Number(e.target.value) })} className="w-full border border-white/10 rounded-lg px-2 py-1.5" /></label>
                         <label className="space-y-1"><span className="text-slate-400">Top-P</span><input type="number" step="0.05" value={preset.top_p} onChange={(e) => setPreset({ ...preset, top_p: Number(e.target.value) })} className="w-full border border-white/10 rounded-lg px-2 py-1.5" /></label>
                         <label className="space-y-1"><span className="text-slate-400">Top-K</span><input type="number" value={preset.top_k} onChange={(e) => setPreset({ ...preset, top_k: Number(e.target.value) })} className="w-full border border-white/10 rounded-lg px-2 py-1.5" /></label>
                         <label className="space-y-1"><span className="text-slate-400">Min-P</span><input type="number" step="0.01" value={preset.min_p} onChange={(e) => setPreset({ ...preset, min_p: Number(e.target.value) })} className="w-full border border-white/10 rounded-lg px-2 py-1.5" /></label>
@@ -838,7 +862,7 @@ export default function App() {
                             <option value="f16">f16</option><option value="q8_0">q8_0</option><option value="q4_0">q4_0</option>
                           </select>
                         </label>
-                        <label className="col-span-2 flex items-center gap-2 pt-4"><input type="checkbox" checked={preset.flash_attention} onChange={(e) => setPreset({ ...preset, flash_attention: e.target.checked })} /> เปิด Flash Attention / KV Quant</label>
+                        <label className="col-span-3 flex items-center gap-2 pt-4"><input type="checkbox" checked={preset.flash_attention} onChange={(e) => setPreset({ ...preset, flash_attention: e.target.checked })} /> เปิด Flash Attention / KV Quant</label>
                       </div>
                     )}
                   </div>
