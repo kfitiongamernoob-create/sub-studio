@@ -1,26 +1,230 @@
+use crate::pipeline::SubtitleItem;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
-use tokio::process::Command;
-use crate::pipeline::SubtitleItem;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+
+fn default_outline_w() -> f32 { 2.5 }
+fn default_shadow() -> f32 { 1.0 }
+fn default_align() -> u8 { 2 }
+fn default_margin_v() -> u32 { 45 }
+fn default_margin_h() -> u32 { 80 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubtitleStyle { pub font_name: String, pub font_size: u32, pub font_color: String, pub outline_color: String }
+pub struct SubtitleStyle {
+    pub font_name: String,
+    pub font_size: u32,
+    pub font_color: String,
+    pub outline_color: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default = "default_outline_w")]
+    pub outline_width: f32,
+    #[serde(default = "default_shadow")]
+    pub shadow: f32,
+    #[serde(default)]
+    pub bg_box: bool,
+    #[serde(default = "default_align")]
+    pub alignment: u8,
+    #[serde(default = "default_margin_v")]
+    pub margin_v: u32,
+    #[serde(default = "default_margin_h")]
+    pub margin_h: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportProgress {
+    pub percent: f64,
+    pub speed: String,
+    pub status: String,
+}
+
+fn hex_to_ass_color(hex: &str, alpha_hex: &str) -> String {
+    let clean = hex.trim_start_matches('#');
+    if clean.len() == 6 {
+        let r = &clean[0..2];
+        let g = &clean[2..4];
+        let b = &clean[4..6];
+        format!("&H{}{}{}{}", alpha_hex, b, g, r).to_uppercase()
+    } else {
+        format!("&H{}FFFFFF", alpha_hex)
+    }
+}
+
+fn srt_time_to_ass(t: &str) -> String {
+    let norm = t.trim().replace(',', ".");
+    let parts: Vec<&str> = norm.split(':').collect();
+    if parts.len() == 3 {
+        let h: u32 = parts[0].parse().unwrap_or(0);
+        let m = parts;
+        let sec_parts: Vec<&str> = parts[2].split('.').collect();
+        let s = sec_parts.first().copied().unwrap_or("00");
+        let ms = sec_parts.get(1).copied().unwrap_or("00");
+        let cs = if ms.len() >= 2 { &ms[0..2] } else { "00" };
+        format!("{}:{}:{}.{}", h, m, s, cs)
+    } else {
+        "0:00:00.00".to_string()
+    }
+}
+
+fn build_ass_content(subtitles: &[SubtitleItem], style: &SubtitleStyle) -> String {
+    let primary = hex_to_ass_color(&style.font_color, "00");
+    let outline = hex_to_ass_color(&style.outline_color, "00");
+    let back = if style.bg_box { "&H80000000" } else { "&H60000000" };
+    let border_style = if style.bg_box { 3 } else { 1 };
+    let bold_flag = if style.bold { -1 } else { 0 };
+    let italic_flag = if style.italic { -1 } else { 0 };
+    let scaled_size = (style.font_size as f32 * 1.6).round() as u32;
+
+    let mut out = format!(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n\
+        [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+        Style: Default,{},{},{},&H000000FF,{},{},{},{},0,0,100,100,0,0,{},{:.1},{:.1},{},{},{},{},1\n\n\
+        [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        style.font_name, scaled_size, primary, outline, back, bold_flag, italic_flag,
+        border_style, style.outline_width, style.shadow, style.alignment,
+        style.margin_h, style.margin_h, style.margin_v
+    );
+
+    for sub in subtitles {
+        let start = srt_time_to_ass(&sub.start);
+        let end = srt_time_to_ass(&sub.end);
+        let text = sub.translated.replace('\r', "").replace('\n', "\\N");
+        out.push_str(&format!("Dialogue: 0,{},{},Default,,0,0,0,,{}\n", start, end, text));
+    }
+    out
+}
+
+fn probe_duration_us(ffmpeg_bin: &str, video_path: &str) -> u64 {
+    if let Ok(output) = Command::new(ffmpeg_bin).args(["-i", video_path]).output() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(pos) = stderr.find("Duration: ") {
+            let slice = &stderr[pos + 10..];
+            if let Some(end) = slice.find(',') {
+                let parts: Vec<&str> = slice[..end].trim().split(':').collect();
+                if parts.len() == 3 {
+                    let h: f64 = parts[0].parse().unwrap_or(0.0);
+                    let m: f64 = parts.parse().unwrap_or(0.0);
+                    let s: f64 = parts[2].parse().unwrap_or(0.0);
+                    return ((h * 3600.0 + m * 60.0 + s) * 1_000_000.0) as u64;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn run_ffmpeg_once(
+    app: &AppHandle,
+    ffmpeg_bin: &str,
+    video_path: &str,
+    ass_filter: &str,
+    output_path: &str,
+    codec: &str,
+    encoder_preset: &str,
+    total_us: u64,
+) -> Result<(), String> {
+    let mut child = Command::new(ffmpeg_bin)
+        .args([
+            "-y",
+            "-i", video_path,
+            "-vf", ass_filter,
+            "-c:v", codec,
+            "-preset", encoder_preset,
+            "-c:a", "copy",
+            "-progress", "pipe:1",
+            "-nostats",
+            output_path,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("เรียกใช้ FFmpeg ไม่สำเร็จ: {}", e))?;
+
+    let mut last_speed = String::from("1.0x");
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().flatten() {
+            if let Some(spd) = line.strip_prefix("speed=") {
+                last_speed = spd.trim().to_string();
+            } else if let Some(us_str) = line.strip_prefix("out_time_us=") {
+                if let Ok(us) = us_str.trim().parse::<u64>() {
+                    let pct = if total_us > 0 {
+                        ((us as f64 / total_us as f64) * 100.0).min(99.5)
+                    } else {
+                        0.0
+                    };
+                    let _ = app.emit(
+                        "export-progress",
+                        ExportProgress {
+                            percent: pct,
+                            speed: last_speed.clone(),
+                            status: format!("กำลัง Export ({})...", codec),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("FFmpeg ({}) ทำงานไม่สำเร็จ", codec))
+    }
+}
 
 pub async fn run_ffmpeg_export(
-    ffmpeg_bin: &str, video_path: &str, subtitles: &[SubtitleItem], output_path: &str,
-    use_gpu: bool, encoder_preset: &str, style: &SubtitleStyle
+    app: &AppHandle,
+    ffmpeg_bin: &str,
+    video_path: &str,
+    subtitles: &[SubtitleItem],
+    output_path: &str,
+    use_gpu: bool,
+    encoder_preset: &str,
+    style: &SubtitleStyle,
 ) -> Result<String, String> {
-    let tmp = Path::new(output_path).with_extension("temp_export.srt");
-    let mut srt = String::new();
-    for s in subtitles { srt.push_str(&format!("{}\n{} --> {}\n{}\n\n", s.id, s.start, s.end, s.translated)); }
-    fs::write(&tmp, srt).map_err(|e| e.to_string())?;
-    let esc = tmp.to_string_lossy().replace('\\', "/").replace(':', "\\:");
-    let vf = format!("subtitles='{}':force_style='FontName={},FontSize={}'", esc, style.font_name, style.font_size);
-    let codec = if use_gpu { "h264_nvenc" } else { "libx264" };
-    let st = Command::new(ffmpeg_bin).arg("-y").arg("-i").arg(video_path).arg("-vf").arg(&vf)
-        .arg("-c:v").arg(codec).arg("-preset").arg(encoder_preset).arg("-c:a").arg("copy").arg(output_path)
-        .status().await.map_err(|e| format!("ไม่พบ FFmpeg (กรุณากดติดตั้งเครื่องมือด้านบนก่อน): {}", e))?;
-    let _ = fs::remove_file(&tmp);
-    if st.success() { Ok(output_path.into()) } else { Err("FFmpeg Export ล้มเหลว (ลองสลับเป็นโหมด CPU)".into()) }
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let ass_path = std::env::temp_dir().join(format!("substudio_exp_{}.ass", ts));
+    let ass_content = build_ass_content(subtitles, style);
+    fs::write(&ass_path, ass_content).map_err(|e| format!("สร้างไฟล์ซับ .ass ไม่ได้: {}", e))?;
+
+    let escaped_ass = ass_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'");
+    let ass_filter = format!("ass='{}'", escaped_ass);
+
+    let app_c = app.clone();
+    let ff = ffmpeg_bin.to_string();
+    let vp = video_path.to_string();
+    let op = output_path.to_string();
+    let ep = encoder_preset.to_string();
+    let af = ass_filter.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let total_us = probe_duration_us(&ff, &vp);
+        let _ = app_c.emit("export-progress", ExportProgress { percent: 1.0, speed: "-".into(), status: "กำลังเริ่ม Export...".into() });
+
+        if use_gpu {
+            if run_ffmpeg_once(&app_c, &ff, &vp, &af, &op, "h264_nvenc", &ep, total_us).is_ok() {
+                return Ok(());
+            }
+            let _ = app_c.emit("export-progress", ExportProgress { percent: 1.0, speed: "-".into(), status: "GPU ไม่รองรับ กำลังสลับไปใช้ CPU (libx264)...".into() });
+        }
+        run_ffmpeg_once(&app_c, &ff, &vp, &af, &op, "libx264", &ep, total_us)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let _ = fs::remove_file(&ass_path);
+    res?;
+
+    let _ = app.emit("export-progress", ExportProgress { percent: 100.0, speed: "เสร็จแล้ว".into(), status: "Export เสร็จสมบูรณ์!".into() });
+    Ok(output_path.to_string())
 }
