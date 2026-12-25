@@ -59,8 +59,8 @@ fn srt_time_to_ass(t: &str) -> String {
     let norm = t.trim().replace(',', ".");
     let parts: Vec<&str> = norm.split(':').collect();
     if parts.len() == 3 {
+        let h: u32 = parts[0].parse().unwrap_or(0);
         let m = parts.get(1).copied().unwrap_or("00");
-        let m = parts;
         let sec_parts: Vec<&str> = parts[2].split('.').collect();
         let s = sec_parts.first().copied().unwrap_or("00");
         let ms = sec_parts.get(1).copied().unwrap_or("00");
