@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import WaveSurfer from "wavesurfer.js";
 import {
   Upload, Sparkles, FileText, Play, Pause, Download, Save, ArrowLeft,
   FolderOpen, Cpu, Zap, Sliders, CloudDownload, Wrench,
@@ -28,9 +27,9 @@ const DEFAULT_PRESET: ModelPreset = {
   preset_name: "Default Thai Natural", engine_type: "local_gguf", model_path: "",
   api_url: "http://127.0.0.1:1234/v1/chat/completions", api_key: "", api_model: "local-model",
   gpu_layers: 37, context_length: 4096, flash_attention: true, kv_cache_type: "q8_0",
-  batch_size: 512, cpu_threads: 8, temperature: 0.3, top_p: 0.9, top_k: 40, min_p: 0.05,
-  repeat_penalty: 1.1, mode: "DeepThink",
-  system_prompt: "คุณคือนักแปลซับไตเติลมืออาชีพ แปลเป็นภาษาไทยที่ลื่นไหล เป็นธรรมชาติ เข้าใจบริบทและอารมณ์ของคนพูด",
+  batch_size: 512, cpu_threads: 8, temperature: 0.65, top_p: 0.92, top_k: 40, min_p: 0.05,
+  repeat_penalty: 1.12, mode: "DeepThink",
+  system_prompt: "คุณคือนักแปลซับไตเติลมืออาชีพ แปลเป็นภาษาไทยพูดที่กระชับ ลื่นไหล เร้าใจ และถึงอารมณ์เหมือนบทพากย์หนังโรง",
 };
 
 function srtTimeToSec(t: string): number {
@@ -38,6 +37,13 @@ function srtTimeToSec(t: string): number {
   if (parts.length !== 3) return 0;
   const [h, m, s] = parts;
   return (Number(h) || 0) * 3600 + (Number(m) || 0) * 60 + (Number(s) || 0);
+}
+
+function formatSec(sec: number): string {
+  if (!isFinite(sec) || sec < 0) return "00:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function subtitlesToSrt(subs: SubtitleItem[]): string {
@@ -112,6 +118,7 @@ export default function App() {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
   const [useGpuExport, setUseGpuExport] = useState(true);
   const [encoderPreset, setEncoderPreset] = useState("fast");
   const [exportStatus, setExportStatus] = useState("");
@@ -119,8 +126,6 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const waveformRef = useRef<HTMLDivElement | null>(null);
-  const wavesurferRef = useRef<WaveSurfer | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const subLogEndRef = useRef<HTMLDivElement | null>(null);
   const subRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -160,19 +165,6 @@ export default function App() {
   useEffect(() => { logEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [pipelineLogs]);
   useEffect(() => { subLogEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [subsetLogs]);
 
-  useEffect(() => {
-    if (step === "editor" && waveformRef.current && videoSrc) {
-      wavesurferRef.current?.destroy();
-      const ws = WaveSurfer.create({
-        container: waveformRef.current, waveColor: "#6366f1", progressColor: "#c084fc",
-        cursorColor: "#f43f5e", height: 60, barWidth: 2, barRadius: 2, media: videoRef.current || undefined,
-      });
-      ws.load(videoSrc);
-      wavesurferRef.current = ws;
-      return () => ws.destroy();
-    }
-  }, [step, videoSrc]);
-
   const activeSub = subtitles.find((s) => currentTime >= srtTimeToSec(s.start) && currentTime <= srtTimeToSec(s.end));
   const previewSub = activeSub || subtitles[0];
 
@@ -181,6 +173,19 @@ export default function App() {
       subRowRefs.current[activeSub.id]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, [activeSub?.id, step, autoScrollSub]);
+
+  const seekVideoTo = (sec: number) => {
+    const clamped = Math.max(0, Math.min(duration || 999999, sec));
+    if (videoRef.current) videoRef.current.currentTime = clamped;
+    setCurrentTime(clamped);
+  };
+
+  const togglePlay = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) v.play().catch(() => {});
+    else v.pause();
+  };
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -262,7 +267,7 @@ export default function App() {
     const path = await save({ defaultPath: videoPath ? videoPath.replace(/\.[^/.]+$/, ".subproj.json") : "project.subproj.json", filters: [{ name: "SubStudio Project", extensions: ["json"] }] });
     if (!path) return;
     const payload = {
-      version: "0.5.0", videoPath, subtitles, totalWords, preset,
+      version: "0.5.1", videoPath, subtitles, totalWords, preset,
       style: { fontName, fontSize, fontColor, outlineColor, subBold, subItalic, outlineWidth, subShadow, subBgBox, subAlign, marginV, marginH },
     };
     try { await invoke("save_text_file", { path, content: JSON.stringify(payload, null, 2) }); alert("บันทึกโปรเจกต์เรียบร้อยแล้วครับ!"); }
@@ -421,7 +426,7 @@ export default function App() {
               <Sparkles className="w-4 h-4 text-white" />
             </div>
             <span className="bg-gradient-to-r from-white via-indigo-200 to-violet-300 bg-clip-text text-transparent">SubStudio</span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.0 PRO</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.1 PRO</span>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -457,7 +462,7 @@ export default function App() {
             </div>
           ) : (
             <div className="w-full max-w-2xl bg-slate-900/60 backdrop-blur-xl border border-white/10 rounded-3xl p-4 space-y-3 shadow-2xl">
-              <div className="aspect-video bg-black rounded-2xl overflow-hidden border border-white/5"><video src={videoSrc} controls className="w-full h-full object-contain" /></div>
+              <div className="aspect-video bg-black rounded-2xl overflow-hidden border border-white/5"><video src={videoSrc} controls preload="metadata" className="w-full h-full object-contain" /></div>
               <div className="flex items-center justify-between gap-3 text-sm px-1">
                 <span className="text-slate-200 font-medium truncate" title={videoPath}>{videoPath.split(/[\\/]/).pop()}</span>
                 <button onClick={handleSelectVideo} className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs shrink-0 transition">เปลี่ยนไฟล์วิดีโอ</button>
@@ -512,7 +517,8 @@ export default function App() {
         <main className="flex-1 min-h-0 grid grid-cols-12 gap-4 p-4 overflow-hidden">
           <div className="col-span-6 flex flex-col gap-3 min-h-0 overflow-y-auto pr-1">
             <div className="relative bg-black rounded-2xl overflow-hidden aspect-video shrink-0 flex items-center justify-center border border-white/10 shadow-2xl">
-              <video ref={videoRef} src={videoSrc}
+              <video ref={videoRef} src={videoSrc} preload="metadata"
+                onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
                 onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                 onSeeked={(e) => setCurrentTime(e.currentTarget.currentTime)}
                 onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)}
@@ -530,15 +536,41 @@ export default function App() {
                 </div>
               </div>
             </div>
-            <div className="bg-slate-900/60 backdrop-blur-xl rounded-2xl p-3 border border-white/10 shrink-0">
-              <div className="flex items-center justify-between mb-2">
-                <button onClick={() => { if (!videoRef.current) return; if (videoRef.current.paused) videoRef.current.play(); else videoRef.current.pause(); }}
-                  className="px-3 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium flex items-center gap-1 transition">
-                  {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}{isPlaying ? "หยุด" : "เล่น"}
-                </button>
-                <span className="text-xs text-slate-400 font-mono">เวลา: {currentTime.toFixed(2)}s • {subtitles.length} ท่อน</span>
+            <div className="bg-slate-900/60 backdrop-blur-xl rounded-2xl p-3 border border-white/10 shrink-0 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <button onClick={togglePlay} className="px-3 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium flex items-center gap-1 transition">
+                    {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}{isPlaying ? "หยุด" : "เล่น"}
+                  </button>
+                  <button onClick={() => seekVideoTo(currentTime - 5)} className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px]">-5 วิ</button>
+                  <button onClick={() => seekVideoTo(currentTime + 5)} className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px]">+5 วิ</button>
+                </div>
+                <span className="text-xs text-slate-400 font-mono">{formatSec(currentTime)} / {formatSec(duration)} • {subtitles.length} ท่อน</span>
               </div>
-              <div ref={waveformRef} className="w-full" />
+              <div
+                onClick={(e) => {
+                  if (!duration) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  seekVideoTo(ratio * duration);
+                }}
+                className="relative h-9 bg-slate-950/90 rounded-xl border border-white/10 overflow-hidden cursor-pointer"
+                title="คลิกเพื่อกระโดดไปยังช่วงเวลาที่ต้องการ"
+              >
+                {duration > 0 && subtitles.map((s) => {
+                  const left = (srtTimeToSec(s.start) / duration) * 100;
+                  const width = Math.max(0.4, ((srtTimeToSec(s.end) - srtTimeToSec(s.start)) / duration) * 100);
+                  const isAct = activeSub?.id === s.id;
+                  return (
+                    <div key={s.id} style={{ left: `${left}%`, width: `${width}%` }}
+                      className={`absolute top-1.5 bottom-1.5 rounded-sm ${isAct ? "bg-fuchsia-400" : "bg-indigo-500/55"}`} />
+                  );
+                })}
+                {duration > 0 && (
+                  <div style={{ left: `${(currentTime / duration) * 100}%` }}
+                    className="absolute top-0 bottom-0 w-0.5 bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+                )}
+              </div>
             </div>
             <div className="bg-slate-900/60 backdrop-blur-xl rounded-2xl p-3.5 border border-white/10 space-y-2.5 text-xs shrink-0">
               <div className="font-semibold text-indigo-300 flex items-center justify-between">
@@ -607,7 +639,7 @@ export default function App() {
                       <div className="flex items-center gap-2"
                         onMouseDown={(e) => { if ((e.target as HTMLElement).tagName !== "BUTTON") { setIsDraggingSelect(true); handleToggleSelectRow(idx, sub.id, e.shiftKey); } }}>
                         <input type="checkbox" checked={isSelected} onChange={() => {}} className="cursor-pointer" />
-                        <button onClick={() => { const t = srtTimeToSec(sub.start); if (videoRef.current) videoRef.current.currentTime = t; setCurrentTime(t); }}
+                        <button onClick={() => seekVideoTo(srtTimeToSec(sub.start))}
                           className="text-xs text-indigo-300 hover:underline font-mono">#{idx + 1} | {sub.start} → {sub.end}</button>
                       </div>
                       <div className="flex items-center gap-1">
