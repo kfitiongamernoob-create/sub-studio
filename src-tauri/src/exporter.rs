@@ -59,7 +59,7 @@ fn srt_time_to_ass(t: &str) -> String {
     let norm = t.trim().replace(',', ".");
     let parts: Vec<&str> = norm.split(':').collect();
     if parts.len() == 3 {
-        let h: u32 = parts[0].parse().unwrap_or(0);
+        let m = parts.get(1).copied().unwrap_or("00");
         let m = parts;
         let sec_parts: Vec<&str> = parts[2].split('.').collect();
         let s = sec_parts.first().copied().unwrap_or("00");
@@ -108,7 +108,7 @@ fn probe_duration_us(ffmpeg_bin: &str, video_path: &str) -> u64 {
                 let parts: Vec<&str> = slice[..end].trim().split(':').collect();
                 if parts.len() == 3 {
                     let h: f64 = parts[0].parse().unwrap_or(0.0);
-                    let m: f64 = parts.parse().unwrap_or(0.0);
+                    let m: f64 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
                     let s: f64 = parts[2].parse().unwrap_or(0.0);
                     return ((h * 3600.0 + m * 60.0 + s) * 1_000_000.0) as u64;
                 }
