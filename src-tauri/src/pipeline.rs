@@ -1,5 +1,6 @@
 use crate::presets::ModelPreset;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -112,6 +113,170 @@ async fn translate_google_free(client: &reqwest::Client, text: &str) -> Result<S
     Ok(if out.trim().is_empty() { text.to_string() } else { out.trim().to_string() })
 }
 
+async fn start_llama_if_needed(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    llama_bin: &str,
+    preset: &ModelPreset,
+) -> Result<(String, u32), String> {
+    if preset.engine_type != "local_gguf" {
+        if preset.api_url.trim().is_empty() { return Err("กรุณากรอก API URL ก่อนเริ่มแปล".into()); }
+        return Ok((preset.api_url.clone(), 0));
+    }
+    if preset.model_path.trim().is_empty() { return Err("กรุณาเลือกไฟล์โมเดล .gguf ก่อนเริ่มแปล".into()); }
+    emit_progress(app, 56.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", &preset.model_path);
+
+    let mut cmd = Command::new(llama_bin);
+    if let Some(parent) = Path::new(llama_bin).parent() {
+        cmd.current_dir(parent);
+        #[cfg(target_os = "linux")]
+        {
+            let old_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+            let new_ld = if old_ld.is_empty() { parent.to_string_lossy().to_string() } else { format!("{}:{}", parent.to_string_lossy(), old_ld) };
+            cmd.env("LD_LIBRARY_PATH", new_ld);
+        }
+    }
+    cmd.args([
+        "-m", &preset.model_path,
+        "--host", "127.0.0.1",
+        "--port", "18080",
+        "-ngl", &preset.gpu_layers.to_string(),
+        "-c", &preset.context_length.to_string(),
+        "-b", &preset.batch_size.max(64).to_string(),
+        "-t", &preset.cpu_threads.max(1).to_string(),
+    ]);
+    if preset.flash_attention && preset.kv_cache_type != "f16" {
+        cmd.args(["-ctk", &preset.kv_cache_type, "-ctv", &preset.kv_cache_type]);
+    }
+    cmd.stdout(Stdio::null()).stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("เปิด llama-server ไม่สำเร็จ: {}", e))?;
+    let pid = child.id();
+    ACTIVE_PID.store(pid, Ordering::SeqCst);
+
+    let last_err = Arc::new(Mutex::new(String::new()));
+    if let Some(stderr) = child.stderr.take() {
+        let err_buf = Arc::clone(&last_err);
+        let app_err = app.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().flatten() {
+                let t = line.trim();
+                if !t.is_empty() {
+                    if let Ok(mut g) = err_buf.lock() { *g = t.to_string(); }
+                    if t.to_lowercase().contains("error") || t.contains("loaded") || t.contains("listening") {
+                        emit_progress(&app_err, 58.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", t);
+                    }
+                }
+            }
+        });
+    }
+
+    for _ in 0..120 {
+        if CANCEL_FLAG.load(Ordering::SeqCst) { kill_pid(pid); return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
+        if let Ok(Some(exit_st)) = child.try_wait() {
+            let err_txt = last_err.lock().map(|g| g.clone()).unwrap_or_default();
+            return Err(format!("llama-server หยุดทำงานกลางคัน ({}): {}", exit_st, err_txt));
+        }
+        if let Ok(r) = client.get("http://127.0.0.1:18080/health").send().await {
+            if r.status().is_success() { return Ok(("http://127.0.0.1:18080/v1/chat/completions".into(), pid)); }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    kill_pid(pid);
+    let err_txt = last_err.lock().map(|g| g.clone()).unwrap_or_default();
+    Err(format!("llama-server โหลดโมเดลไม่ทันเวลา (60 วิ): {}", err_txt))
+}
+
+pub async fn translate_subset(
+    app: &AppHandle,
+    llama_bin: &str,
+    mut subtitles: Vec<SubtitleItem>,
+    selected_ids: Vec<usize>,
+    preset: &ModelPreset,
+) -> Result<Vec<SubtitleItem>, String> {
+    CANCEL_FLAG.store(false, Ordering::SeqCst);
+    let target_set: HashSet<usize> = selected_ids.into_iter().collect();
+    if target_set.is_empty() { return Ok(subtitles); }
+
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.4.0").build().map_err(|e| e.to_string())?;
+
+    if preset.engine_type == "normal" {
+        for sub in subtitles.iter_mut() {
+            if target_set.contains(&sub.id) {
+                if let Ok(th) = translate_google_free(&client, &sub.original).await {
+                    sub.translated = th;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        }
+        return Ok(subtitles);
+    }
+
+    let (endpoint, llama_pid) = start_llama_if_needed(app, &client, llama_bin, preset).await?;
+    let originals: Vec<String> = subtitles.iter().map(|s| s.original.clone()).collect();
+    let total = subtitles.len();
+    let mut consecutive_errors = 0usize;
+
+    for (idx, sub) in subtitles.iter_mut().enumerate() {
+        if !target_set.contains(&sub.id) { continue; }
+        if CANCEL_FLAG.load(Ordering::SeqCst) {
+            kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
+            return Err("ผู้ใช้ยกเลิกการทำงาน".into());
+        }
+        let prev_ctx = if idx > 0 { originals[idx - 1].as_str() } else { "(เริ่มต้นคลิป)" };
+        let next_ctx = if idx + 1 < total { originals[idx + 1].as_str() } else { "(จบคลิป)" };
+        let user_prompt = format!("บริบทก่อนหน้า: {}\n[แปลประโยคนี้]: {}\nบริบทถัดไป: {}", prev_ctx, sub.original, next_ctx);
+
+        let body = serde_json::json!({
+            "model": if preset.engine_type == "api" { &preset.api_model } else { "local" },
+            "temperature": preset.temperature,
+            "top_p": preset.top_p,
+            "top_k": preset.top_k,
+            "min_p": preset.min_p,
+            "repeat_penalty": preset.repeat_penalty,
+            "messages": [
+                { "role": "system", "content": format!("{} แปลเฉพาะบรรทัด [แปลประโยคนี้] เป็นภาษาไทยที่ลื่นไหลเป็นธรรมชาติ ตอบเฉพาะคำแปลภาษาไทยเท่านั้น ห้ามอธิบายเพิ่ม ห้ามใส่คำว่า [แปลประโยคนี้]", preset.system_prompt) },
+                { "role": "user", "content": user_prompt }
+            ]
+        });
+
+        let mut req = client.post(&endpoint).json(&body);
+        if preset.engine_type == "api" && !preset.api_key.trim().is_empty() {
+            req = req.bearer_auth(preset.api_key.trim());
+        }
+
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                consecutive_errors = 0;
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(txt) = json["choices"][0]["message"]["content"].as_str() {
+                        let cleaned = strip_think_tags(txt);
+                        if !cleaned.is_empty() { sub.translated = cleaned; }
+                    }
+                }
+            }
+            Ok(resp) => {
+                consecutive_errors += 1;
+                if consecutive_errors >= 3 {
+                    kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
+                    return Err(format!("แปลภาษาไม่สำเร็จ (HTTP {})", resp.status()));
+                }
+            }
+            Err(e) => {
+                consecutive_errors += 1;
+                if consecutive_errors >= 3 {
+                    kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
+                    return Err(format!("เชื่อมต่อระบบแปลไม่ได้: {}", e));
+                }
+            }
+        }
+    }
+
+    kill_pid(llama_pid);
+    ACTIVE_PID.store(0, Ordering::SeqCst);
+    Ok(subtitles)
+}
+
 pub async fn run_transcribe_and_translate(
     app: &AppHandle,
     whisper_bin: &str,
@@ -199,7 +364,7 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.3.0").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.4.0").build().map_err(|e| e.to_string())?;
 
     if preset.engine_type == "normal" {
         emit_progress(app, 55.0, "ขั้นที่ 3/3: กำลังแปลภาษาด้วยโหมดแปลปกติ...", "เชื่อมต่อระบบแปลภาษาไทย...");
@@ -217,96 +382,20 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    let mut llama_child_pid: u32 = 0;
-    let endpoint = if preset.engine_type == "local_gguf" {
-        if preset.model_path.trim().is_empty() { return Err("กรุณาเลือกไฟล์โมเดล .gguf ก่อนเริ่มแปล".into()); }
-        emit_progress(app, 56.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", &preset.model_path);
-
-        let mut cmd = Command::new(llama_bin);
-        if let Some(parent) = Path::new(llama_bin).parent() {
-            cmd.current_dir(parent);
-            #[cfg(target_os = "linux")]
-            {
-                let old_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-                let new_ld = if old_ld.is_empty() { parent.to_string_lossy().to_string() } else { format!("{}:{}", parent.to_string_lossy(), old_ld) };
-                cmd.env("LD_LIBRARY_PATH", new_ld);
-            }
-        }
-        cmd.args([
-            "-m", &preset.model_path,
-            "--host", "127.0.0.1",
-            "--port", "18080",
-            "-ngl", &preset.gpu_layers.to_string(),
-            "-c", &preset.context_length.to_string(),
-            "-b", &preset.batch_size.max(64).to_string(),
-            "-t", &preset.cpu_threads.max(1).to_string(),
-        ]);
-        if preset.flash_attention && preset.kv_cache_type != "f16" {
-            cmd.args(["-ctk", &preset.kv_cache_type, "-ctv", &preset.kv_cache_type]);
-        }
-        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| format!("เปิด llama-server ไม่สำเร็จ: {}", e))?;
-        llama_child_pid = child.id();
-        ACTIVE_PID.store(llama_child_pid, Ordering::SeqCst);
-
-        let last_llama_err = Arc::new(Mutex::new(String::new()));
-        if let Some(stderr) = child.stderr.take() {
-            let err_buf = Arc::clone(&last_llama_err);
-            let app_err = app.clone();
-            std::thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().flatten() {
-                    let t = line.trim();
-                    if !t.is_empty() {
-                        if let Ok(mut g) = err_buf.lock() { *g = t.to_string(); }
-                        if t.to_lowercase().contains("error") || t.contains("loaded") || t.contains("listening") {
-                            emit_progress(&app_err, 58.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", t);
-                        }
-                    }
-                }
-            });
-        }
-
-        let mut ready = false;
-        for _ in 0..120 {
-            if CANCEL_FLAG.load(Ordering::SeqCst) { kill_pid(llama_child_pid); return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
-            if let Ok(Some(exit_st)) = child.try_wait() {
-                let err_txt = last_llama_err.lock().map(|g| g.clone()).unwrap_or_default();
-                return Err(format!("llama-server หยุดทำงานกลางคัน ({}): {}", exit_st, err_txt));
-            }
-            if let Ok(r) = client.get("http://127.0.0.1:18080/health").send().await {
-                if r.status().is_success() { ready = true; break; }
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        if !ready {
-            kill_pid(llama_child_pid);
-            let err_txt = last_llama_err.lock().map(|g| g.clone()).unwrap_or_default();
-            return Err(format!("llama-server โหลดโมเดลไม่ทันเวลา (60 วิ): {}", err_txt));
-        }
-        "http://127.0.0.1:18080/v1/chat/completions".to_string()
-    } else {
-        if preset.api_url.trim().is_empty() { return Err("กรุณากรอก API URL ก่อนเริ่มแปล".into()); }
-        preset.api_url.clone()
-    };
-
+    let (endpoint, llama_pid) = start_llama_if_needed(app, &client, llama_bin, preset).await?;
     let originals: Vec<String> = subtitles.iter().map(|s| s.original.clone()).collect();
     let total = subtitles.len();
     let mut consecutive_errors = 0usize;
 
     for (idx, sub) in subtitles.iter_mut().enumerate() {
         if CANCEL_FLAG.load(Ordering::SeqCst) {
-            kill_pid(llama_child_pid);
-            ACTIVE_PID.store(0, Ordering::SeqCst);
+            kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
             return Err("ผู้ใช้ยกเลิกการทำงาน".into());
         }
         let pct = 60.0 + ((idx + 1) as f64 / total as f64) * 38.0;
         let prev_ctx = if idx > 0 { originals[idx - 1].as_str() } else { "(เริ่มต้นคลิป)" };
         let next_ctx = if idx + 1 < total { originals[idx + 1].as_str() } else { "(จบคลิป)" };
-        let user_prompt = format!(
-            "บริบทก่อนหน้า: {}\n[แปลประโยคนี้]: {}\nบริบทถัดไป: {}",
-            prev_ctx, sub.original, next_ctx
-        );
+        let user_prompt = format!("บริบทก่อนหน้า: {}\n[แปลประโยคนี้]: {}\nบริบทถัดไป: {}", prev_ctx, sub.original, next_ctx);
 
         let body = serde_json::json!({
             "model": if preset.engine_type == "api" { &preset.api_model } else { "local" },
@@ -342,8 +431,7 @@ pub async fn run_transcribe_and_translate(
                 let st = resp.status();
                 emit_progress(app, pct, &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total), &format!("#{} ผิดพลาด: HTTP {}", sub.id, st));
                 if consecutive_errors >= 3 {
-                    kill_pid(llama_child_pid);
-                    ACTIVE_PID.store(0, Ordering::SeqCst);
+                    kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
                     return Err(format!("แปลภาษาไม่สำเร็จ (HTTP {})", st));
                 }
             }
@@ -351,15 +439,14 @@ pub async fn run_transcribe_and_translate(
                 consecutive_errors += 1;
                 emit_progress(app, pct, &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total), &format!("#{} เชื่อมต่อไม่ได้: {}", sub.id, e));
                 if consecutive_errors >= 3 {
-                    kill_pid(llama_child_pid);
-                    ACTIVE_PID.store(0, Ordering::SeqCst);
+                    kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
                     return Err(format!("เชื่อมต่อระบบแปลไม่ได้: {}", e));
                 }
             }
         }
     }
 
-    kill_pid(llama_child_pid);
+    kill_pid(llama_pid);
     ACTIVE_PID.store(0, Ordering::SeqCst);
     emit_progress(app, 100.0, "เสร็จสมบูรณ์! เคลียร์ VRAM เรียบร้อย", "กำลังเปิดหน้าแก้ไขซับไตเติล...");
     Ok(PipelineResult { subtitles, total_words })
