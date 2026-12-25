@@ -9,16 +9,34 @@
 html, body, #root {
   height: 100%;
   margin: 0;
-  background-color: #020617;
+  background: radial-gradient(circle at 15% 0%, #1e1b4b 0%, #090d1f 40%, #020617 100%);
   color: #f1f5f9;
+  font-family: "Inter", "Sarabun", "Noto Sans Thai", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 select, option, input, textarea {
-  background-color: #1e293b;
+  background-color: #0f172a;
   color: #f1f5f9;
 }
 
 select option {
   background-color: #0f172a;
   color: #f1f5f9;
+}
+
+/* Custom Sleek Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.4);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(99, 102, 241, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(129, 140, 248, 0.65);
 }
