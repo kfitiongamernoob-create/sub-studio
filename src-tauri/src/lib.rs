@@ -22,16 +22,29 @@ async fn start_sub_and_translate(
     let whisper_bin = engine_manager::resolve_binary(&app, "whisper");
     let llama_bin = engine_manager::resolve_binary(&app, "llama");
     pipeline::run_transcribe_and_translate(
-        &app,
-        &whisper_bin,
-        &llama_bin,
-        &video_path,
-        &source_lang,
-        whisper_args,
-        &preset,
-        translate,
-    )
-    .await
+        &app, &whisper_bin, &llama_bin, &video_path, &source_lang, whisper_args, &preset, translate,
+    ).await
+}
+
+#[tauri::command]
+async fn translate_selected_subtitles(
+    app: AppHandle,
+    subtitles: Vec<SubtitleItem>,
+    selected_ids: Vec<usize>,
+    preset: ModelPreset,
+) -> Result<Vec<SubtitleItem>, String> {
+    let llama_bin = engine_manager::resolve_binary(&app, "llama");
+    pipeline::translate_subset(&app, &llama_bin, subtitles, selected_ids, &preset).await
+}
+
+#[tauri::command]
+fn save_text_file(path: String, content: String) -> Result<(), String> {
+    std::fs::write(&path, content).map_err(|e| format!("บันทึกไฟล์ไม่สำเร็จ: {}", e))
+}
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("อ่านไฟล์ไม่สำเร็จ: {}", e))
 }
 
 #[tauri::command]
@@ -51,16 +64,8 @@ async fn export_video_manual(
 ) -> Result<String, String> {
     let ffmpeg_bin = engine_manager::resolve_binary(&app, "ffmpeg");
     exporter::run_ffmpeg_export(
-        &app,
-        &ffmpeg_bin,
-        &video_path,
-        &subtitles,
-        &output_path,
-        use_gpu,
-        &encoder_preset,
-        &style,
-    )
-    .await
+        &app, &ffmpeg_bin, &video_path, &subtitles, &output_path, use_gpu, &encoder_preset, &style,
+    ).await
 }
 
 #[tauri::command]
@@ -104,6 +109,9 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             start_sub_and_translate,
+            translate_selected_subtitles,
+            save_text_file,
+            read_text_file,
             cancel_pipeline,
             export_video_manual,
             list_system_fonts,
