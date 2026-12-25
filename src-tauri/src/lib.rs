@@ -51,6 +51,7 @@ async fn export_video_manual(
 ) -> Result<String, String> {
     let ffmpeg_bin = engine_manager::resolve_binary(&app, "ffmpeg");
     exporter::run_ffmpeg_export(
+        &app,
         &ffmpeg_bin,
         &video_path,
         &subtitles,
@@ -63,39 +64,25 @@ async fn export_video_manual(
 }
 
 #[tauri::command]
-fn list_system_fonts() -> Vec<String> {
-    fonts::get_installed_fonts()
-}
+fn list_system_fonts() -> Vec<String> { fonts::get_installed_fonts() }
 
 #[tauri::command]
-fn check_engines_status(app: AppHandle) -> engine_manager::EngineStatus {
-    engine_manager::get_status(&app)
-}
+fn check_engines_status(app: AppHandle) -> engine_manager::EngineStatus { engine_manager::get_status(&app) }
 
 #[tauri::command]
-async fn install_engine(app: AppHandle, engine: String) -> Result<String, String> {
-    engine_manager::install_engine(&app, &engine).await
-}
+async fn install_engine(app: AppHandle, engine: String) -> Result<String, String> { engine_manager::install_engine(&app, &engine).await }
 
 #[tauri::command]
-async fn download_model_from_url(app: AppHandle, url: String) -> Result<String, String> {
-    engine_manager::download_model_from_url(&app, &url).await
-}
+async fn download_model_from_url(app: AppHandle, url: String) -> Result<String, String> { engine_manager::download_model_from_url(&app, &url).await }
 
 #[tauri::command]
-fn list_local_models(app: AppHandle) -> Vec<String> {
-    engine_manager::list_downloaded_models(&app)
-}
+fn list_local_models(app: AppHandle) -> Vec<String> { engine_manager::list_downloaded_models(&app) }
 
 #[tauri::command]
-async fn check_app_update() -> Result<engine_manager::UpdateInfo, String> {
-    engine_manager::check_app_update().await
-}
+async fn check_app_update() -> Result<engine_manager::UpdateInfo, String> { engine_manager::check_app_update().await }
 
 #[tauri::command]
-async fn download_and_run_update(app: AppHandle, url: String) -> Result<String, String> {
-    engine_manager::download_and_run_update(&app, &url).await
-}
+async fn download_and_run_update(app: AppHandle, url: String) -> Result<String, String> { engine_manager::download_and_run_update(&app, &url).await }
 
 #[tauri::command]
 fn save_model_preset(app: AppHandle, preset: ModelPreset) -> Result<(), String> {
