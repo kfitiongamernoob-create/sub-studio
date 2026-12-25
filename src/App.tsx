@@ -12,6 +12,7 @@ interface SubtitleItem { id: number; start: string; end: string; original: strin
 interface EngineStatus { ffmpeg: boolean; whisper: boolean; llama: boolean; engines_dir: string; models_dir: string; }
 interface DownloadProgress { target: string; downloaded: number; total: number; percent: number; status: string; }
 interface PipelineProgress { percent: number; stage: string; log: string; }
+interface ExportProgress { percent: number; speed: string; status: string; }
 interface ModelPreset {
   preset_name: string; engine_type: "normal" | "local_gguf" | "api";
   model_path: string; api_url: string; api_key: string; api_model: string;
@@ -23,12 +24,18 @@ interface ModelPreset {
 
 const DEFAULT_PRESET: ModelPreset = {
   preset_name: "Default Thai Natural", engine_type: "local_gguf", model_path: "",
-  api_url: "http://localhost:11434/v1/chat/completions", api_key: "", api_model: "qwen2.5:7b",
-  gpu_layers: 999, context_length: 8192, flash_attention: true, kv_cache_type: "q8_0",
+  api_url: "http://127.0.0.1:1234/v1/chat/completions", api_key: "", api_model: "local-model",
+  gpu_layers: 37, context_length: 4096, flash_attention: true, kv_cache_type: "q8_0",
   batch_size: 512, cpu_threads: 8, temperature: 0.3, top_p: 0.9, top_k: 40, min_p: 0.05,
   repeat_penalty: 1.1, mode: "DeepThink",
-  system_prompt: "คุณคือนักแปลซับไตเติลมืออาชีพ แปลเป็นภาษาไทยที่ลื่นไหล เป็นธรรมชาติ เข้าใจบริบท",
+  system_prompt: "คุณคือนักแปลซับไตเติลมืออาชีพ แปลเป็นภาษาไทยที่ลื่นไหล เป็นธรรมชาติ เข้าใจบริบทและอารมณ์ของคนพูด",
 };
+
+function srtTimeToSec(t: string): number {
+  const p = t.replace(",", ".").split(":");
+  if (p.length !== 3) return 0;
+  return (Number(p[0]) || 0) * 3600 + (Number(p) || 0) * 60 + (Number(p[2]) || 0);
+}
 
 export default function App() {
   const [step, setStep] = useState<"drop" | "processing" | "editor">("drop");
@@ -37,6 +44,7 @@ export default function App() {
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showEngineModal, setShowEngineModal] = useState(false);
+  const [showAdvancedLlm, setShowAdvancedLlm] = useState(true);
   const [translateEnabled, setTranslateEnabled] = useState(true);
 
   const [engines, setEngines] = useState<EngineStatus>({ ffmpeg: false, whisper: false, llama: false, engines_dir: "", models_dir: "" });
@@ -46,7 +54,7 @@ export default function App() {
   const [modelUrlInput, setModelUrlInput] = useState("");
   const [localModels, setLocalModels] = useState<string[]>([]);
 
-  const [sourceLang, setSourceLang] = useState("en");
+  const [sourceLang, setSourceLang] = useState("zh");
   const [whisperVad, setWhisperVad] = useState(true);
   const [whisperBeamSize, setWhisperBeamSize] = useState(5);
   const [preset, setPreset] = useState<ModelPreset>(DEFAULT_PRESET);
@@ -56,16 +64,28 @@ export default function App() {
   const [pipelineLogs, setPipelineLogs] = useState<string[]>([]);
   const [subtitles, setSubtitles] = useState<SubtitleItem[]>([]);
   const [totalWords, setTotalWords] = useState(0);
-  const [systemFonts, setSystemFonts] = useState<string[]>(["Tahoma", "Arial", "Sarabun"]);
+
+  const [systemFonts, setSystemFonts] = useState<string[]>(["Tahoma", "Arial", "Sarabun", "Noto Sans Thai"]);
   const [fontName, setFontName] = useState("Tahoma");
-  const [fontSize, setFontSize] = useState(32);
+  const [fontSize, setFontSize] = useState(28);
   const [fontColor, setFontColor] = useState("#FFFFFF");
   const [outlineColor, setOutlineColor] = useState("#000000");
+  const [subBold, setSubBold] = useState(true);
+  const [subItalic, setSubItalic] = useState(false);
+  const [outlineWidth, setOutlineWidth] = useState(2.5);
+  const [subShadow, setSubShadow] = useState(1.0);
+  const [subBgBox, setSubBgBox] = useState(false);
+  const [subAlign, setSubAlign] = useState(2);
+  const [marginV, setMarginV] = useState(45);
+  const [marginH, setMarginH] = useState(80);
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [useGpuExport, setUseGpuExport] = useState(true);
   const [encoderPreset, setEncoderPreset] = useState("fast");
   const [exportStatus, setExportStatus] = useState("");
+  const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const waveformRef = useRef<HTMLDivElement | null>(null);
@@ -81,13 +101,17 @@ export default function App() {
     refreshEnginesAndModels();
     invoke<string[]>("list_system_fonts").then((f) => { if (f?.length) setSystemFonts(f); }).catch(() => {});
     invoke<ModelPreset[]>("load_model_presets").then((l) => setSavedPresets(l || [])).catch(() => {});
-    const unlisten = listen<DownloadProgress>("download-progress", (e) => setDlProgress(e.payload));
-    const unlistenPipe = listen<PipelineProgress>("pipeline-progress", (e) => {
+    const u1 = listen<DownloadProgress>("download-progress", (e) => setDlProgress(e.payload));
+    const u2 = listen<PipelineProgress>("pipeline-progress", (e) => {
       setPipelinePercent(e.payload.percent);
       setStatusMsg(e.payload.stage);
       if (e.payload.log) setPipelineLogs((prev) => [...prev.slice(-100), e.payload.log]);
     });
-    return () => { unlisten.then((fn) => fn()); unlistenPipe.then((fn) => fn()); };
+    const u3 = listen<ExportProgress>("export-progress", (e) => {
+      setExportProgress(e.payload);
+      setExportStatus(e.payload.status);
+    });
+    return () => { u1.then((fn) => fn()); u2.then((fn) => fn()); u3.then((fn) => fn()); };
   }, []);
 
   useEffect(() => { logEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [pipelineLogs]);
@@ -97,7 +121,7 @@ export default function App() {
       wavesurferRef.current?.destroy();
       const ws = WaveSurfer.create({
         container: waveformRef.current, waveColor: "#6366f1", progressColor: "#a5b4fc",
-        cursorColor: "#f43f5e", height: 80, barWidth: 2, media: videoRef.current || undefined,
+        cursorColor: "#f43f5e", height: 70, barWidth: 2, media: videoRef.current || undefined,
       });
       ws.load(videoSrc);
       wavesurferRef.current = ws;
@@ -130,11 +154,15 @@ export default function App() {
   };
 
   const handleDownloadModelUrl = async () => {
-    if (!modelUrlInput.trim()) return alert("กรุณาวางลิงก์ไฟล์โมเดล .gguf ก่อน");
+    let url = modelUrlInput.trim();
+    if (!url) return alert("กรุณาวางลิงก์ไฟล์โมเดล .gguf ก่อน");
+    if (url.includes("huggingface.co") && url.includes("/blob/")) {
+      url = url.replace("/blob/", "/resolve/");
+    }
     setInstallingEngine("model");
     setDlProgress({ target: "model", downloaded: 0, total: 0, percent: 0, status: "starting" });
     try {
-      const savedPath = await invoke<string>("download_model_from_url", { url: modelUrlInput.trim() });
+      const savedPath = await invoke<string>("download_model_from_url", { url });
       setPreset({ ...preset, model_path: savedPath });
       setModelUrlInput(""); refreshEnginesAndModels();
       alert("ดาวน์โหลดโมเดลเสร็จเรียบร้อยและเลือกใช้งานให้แล้วครับ!");
@@ -188,32 +216,39 @@ export default function App() {
   const handleExportVideo = async () => {
     const outPath = await save({ defaultPath: videoPath.replace(/\.[^/.]+$/, "_subbed.mp4"), filters: [{ name: "MP4", extensions: ["mp4"] }] });
     if (!outPath) return;
+    setIsExporting(true);
+    setExportProgress({ percent: 0, speed: "-", status: "กำลังเตรียม Export..." });
     setExportStatus("กำลัง Export วิดีโอ...");
     try {
       await invoke("export_video_manual", {
         videoPath, subtitles, outputPath: outPath, useGpu: useGpuExport, encoderPreset,
-        style: { font_name: fontName, font_size: fontSize, font_color: fontColor, outline_color: outlineColor },
+        style: {
+          font_name: fontName, font_size: fontSize, font_color: fontColor, outline_color: outlineColor,
+          bold: subBold, italic: subItalic, outline_width: outlineWidth, shadow: subShadow,
+          bg_box: subBgBox, alignment: subAlign, margin_v: marginV, margin_h: marginH,
+        },
       });
       setExportStatus("Export เสร็จสมบูรณ์!");
     } catch (err) { setExportStatus("Export ผิดพลาด: " + err); }
+    setIsExporting(false);
   };
 
+  const activeSub = subtitles.find((s) => currentTime >= srtTimeToSec(s.start) && currentTime <= srtTimeToSec(s.end)) || subtitles[0];
   const allReady = engines.ffmpeg && engines.whisper && engines.llama;
+  const previewPosClass = subAlign === 8 ? "top-4" : subAlign === 5 ? "top-1/2 -translate-y-1/2" : "bottom-4";
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
       <header className="h-14 border-b border-slate-800 px-6 flex items-center justify-between bg-slate-900/70">
         <div className="flex items-center gap-3">
           {step === "editor" && (
-            <button
-              onClick={() => { videoRef.current?.pause(); setIsPlaying(false); setStep("drop"); }}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1.5"
-            >
+            <button onClick={() => { videoRef.current?.pause(); setIsPlaying(false); setStep("drop"); }}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1.5">
               <ArrowLeft className="w-3.5 h-3.5" /> ย้อนกลับ
             </button>
           )}
           <div className="flex items-center gap-2 font-bold text-lg text-indigo-400">
-            <Sparkles className="w-5 h-5" /><span>SubStudio v0.2.5</span>
+            <Sparkles className="w-5 h-5" /><span>SubStudio v0.3.0</span>
           </div>
         </div>
         <div className="flex items-center gap-3">
@@ -230,9 +265,9 @@ export default function App() {
           {step === "editor" && (
             <>
               <span className="text-sm text-emerald-400 flex items-center gap-1">
-                <CheckCircle2 className="w-4 h-4" /> แปลแล้ว {totalWords} คำ ({subtitles.length} ประโยค)
+                <CheckCircle2 className="w-4 h-4" /> {subtitles.length} ประโยค ({totalWords} คำ)
               </span>
-              <button onClick={() => setShowExportModal(true)}
+              <button onClick={() => { setExportProgress(null); setExportStatus(""); setShowExportModal(true); }}
                 className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm flex items-center gap-2">
                 <Download className="w-4 h-4" /> Export วิดีโอ
               </button>
@@ -242,14 +277,28 @@ export default function App() {
       </header>
 
       {step === "drop" && (
-        <main className="flex-1 flex flex-col items-center justify-center p-8">
-          <div onClick={handleSelectVideo}
-            className="w-full max-w-2xl border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-2xl p-12 flex flex-col items-center cursor-pointer bg-slate-900/40">
-            <Upload className="w-14 h-14 text-indigo-400 mb-4" />
-            <h2 className="text-xl font-semibold mb-1">{videoPath ? "เลือกวิดีโอแล้ว:" : "คลิกเพื่อเลือกไฟล์วิดีโอ"}</h2>
-            <p className="text-sm text-slate-400 break-all">{videoPath || "รองรับ MP4, MKV, MOV, AVI, WEBM"}</p>
-          </div>
-          <div className="mt-8 flex flex-col items-center gap-3">
+        <main className="flex-1 flex flex-col items-center justify-center p-6">
+          {!videoSrc ? (
+            <div onClick={handleSelectVideo}
+              className="w-full max-w-2xl border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-2xl p-12 flex flex-col items-center cursor-pointer bg-slate-900/40">
+              <Upload className="w-14 h-14 text-indigo-400 mb-4" />
+              <h2 className="text-xl font-semibold mb-1">คลิกเพื่อเลือกไฟล์วิดีโอ</h2>
+              <p className="text-sm text-slate-400">รองรับ MP4, MKV, MOV, AVI, WEBM</p>
+            </div>
+          ) : (
+            <div className="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="aspect-video bg-black rounded-xl overflow-hidden">
+                <video src={videoSrc} controls className="w-full h-full object-contain" />
+              </div>
+              <div className="flex items-center justify-between gap-3 text-sm">
+                <span className="text-slate-300 truncate" title={videoPath}>{videoPath.split(/[\\/]/).pop()}</span>
+                <button onClick={handleSelectVideo} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs shrink-0">
+                  เปลี่ยนไฟล์วิดีโอ
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="mt-6 flex flex-col items-center gap-3">
             <button disabled={!videoPath} onClick={() => { setTranslateEnabled(true); setShowConfigModal(true); }}
               className="px-10 py-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 font-bold text-lg flex items-center gap-2">
               <Sparkles className="w-5 h-5" /> ทำซับพร้อมแปล
@@ -273,17 +322,12 @@ export default function App() {
               <div className="h-full bg-indigo-500 transition-all duration-300" style={{ width: `${Math.min(100, pipelinePercent)}%` }} />
             </div>
             <div className="h-56 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-xs text-slate-300 space-y-1">
-              {pipelineLogs.length === 0 ? (
-                <div className="text-slate-500">กำลังรอข้อมูลจากเครื่องมือ...</div>
-              ) : (
-                pipelineLogs.map((line, i) => <div key={i} className="break-words">{line}</div>)
-              )}
+              {pipelineLogs.length === 0 ? <div className="text-slate-500">กำลังรอข้อมูลจากเครื่องมือ...</div>
+                : pipelineLogs.map((line, i) => <div key={i} className="break-words">{line}</div>)}
               <div ref={logEndRef} />
             </div>
             <div className="flex justify-end">
-              <button onClick={handleCancelPipeline} className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm font-semibold">
-                ✕ ยกเลิกการทำงาน
-              </button>
+              <button onClick={handleCancelPipeline} className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm font-semibold">✕ ยกเลิกการทำงาน</button>
             </div>
           </div>
         </main>
@@ -291,13 +335,23 @@ export default function App() {
 
       {step === "editor" && (
         <main className="flex-1 grid grid-cols-12 gap-4 p-4 overflow-hidden">
-          <div className="col-span-6 flex flex-col gap-3">
+          <div className="col-span-6 flex flex-col gap-3 overflow-y-auto">
             <div className="relative bg-black rounded-xl overflow-hidden aspect-video flex items-center justify-center">
               <video ref={videoRef} src={videoSrc} onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)} className="w-full h-full object-contain" />
-              <div className="absolute bottom-6 px-4 text-center pointer-events-none"
-                style={{ fontFamily: fontName, fontSize: `${Math.max(14, fontSize * 0.65)}px`, color: fontColor, textShadow: `2px 2px 3px ${outlineColor}` }}>
-                {subtitles[0]?.translated || "ตัวอย่างซับไตเติล"}
-              </div>
+              {activeSub && (
+                <div className={`absolute ${previewPosClass} left-0 right-0 flex justify-center pointer-events-none`}
+                  style={{ paddingLeft: `${Math.round(marginH * 0.35)}px`, paddingRight: `${Math.round(marginH * 0.35)}px` }}>
+                  <div className="text-center whitespace-pre-wrap break-words max-w-full rounded px-2 py-0.5"
+                    style={{
+                      fontFamily: fontName, fontSize: `${Math.max(12, fontSize * 0.6)}px`, color: fontColor,
+                      fontWeight: subBold ? "bold" : "normal", fontStyle: subItalic ? "italic" : "normal",
+                      backgroundColor: subBgBox ? "rgba(0,0,0,0.65)" : "transparent",
+                      textShadow: subBgBox ? "none" : `0 0 ${outlineWidth * 1.5}px ${outlineColor}, ${subShadow}px ${subShadow}px 2px ${outlineColor}`,
+                    }}>
+                    {activeSub.translated}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="bg-slate-900 rounded-xl p-3 border border-slate-800">
               <div className="flex items-center justify-between mb-2">
@@ -312,29 +366,60 @@ export default function App() {
               </div>
               <div ref={waveformRef} className="w-full" />
             </div>
-            <div className="bg-slate-900 rounded-xl p-4 border border-slate-800 grid grid-cols-4 gap-3 text-sm">
-              <div className="col-span-2">
-                <label className="text-xs text-slate-400 block mb-1">ฟอนต์ในเครื่อง</label>
-                <select value={fontName} onChange={(e) => setFontName(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1.5">
-                  {systemFonts.map((f) => <option key={f} value={f}>{f}</option>)}
-                </select>
+            <div className="bg-slate-900 rounded-xl p-4 border border-slate-800 space-y-3 text-xs">
+              <div className="font-semibold text-indigo-300">ตั้งค่ารูปแบบซับ (Subtitle Edit Style — ตัดบรรทัดอัตโนมัติไม่เลยขอบ)</div>
+              <div className="grid grid-cols-4 gap-2">
+                <div className="col-span-2">
+                  <label className="text-slate-400 block mb-1">ฟอนต์</label>
+                  <select value={fontName} onChange={(e) => setFontName(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1.5">
+                    {systemFonts.map((f) => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">ขนาด ({fontSize})</label>
+                  <input type="number" value={fontSize} onChange={(e) => setFontSize(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1.5" />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">ตำแหน่ง</label>
+                  <select value={subAlign} onChange={(e) => setSubAlign(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1.5">
+                    <option value={2}>ล่างกลาง</option><option value={5}>กลางจอ</option><option value={8}>บนกลาง</option>
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">ขนาด ({fontSize}px)</label>
-                <input type="number" value={fontSize} onChange={(e) => setFontSize(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1.5" />
+              <div className="grid grid-cols-4 gap-2">
+                <div>
+                  <label className="text-slate-400 block mb-1">ความหนาขอบ</label>
+                  <input type="number" step="0.5" value={outlineWidth} onChange={(e) => setOutlineWidth(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1" />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">เงา</label>
+                  <input type="number" step="0.5" value={subShadow} onChange={(e) => setSubShadow(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1" />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">ขอบซ้าย-ขวา</label>
+                  <input type="number" value={marginH} onChange={(e) => setMarginH(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1" />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">ขอบล่าง-บน</label>
+                  <input type="number" value={marginV} onChange={(e) => setMarginV(Number(e.target.value))} className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1" />
+                </div>
               </div>
-              <div className="flex gap-2">
-                <input type="color" value={fontColor} onChange={(e) => setFontColor(e.target.value)} className="w-full h-8 cursor-pointer" title="สีตัวอักษร" />
-                <input type="color" value={outlineColor} onChange={(e) => setOutlineColor(e.target.value)} className="w-full h-8 cursor-pointer" title="สีขอบ" />
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <label className="flex items-center gap-1.5"><input type="color" value={fontColor} onChange={(e) => setFontColor(e.target.value)} className="w-6 h-6 cursor-pointer" /> สีตัวอักษร</label>
+                <label className="flex items-center gap-1.5"><input type="color" value={outlineColor} onChange={(e) => setOutlineColor(e.target.value)} className="w-6 h-6 cursor-pointer" /> สีขอบ</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={subBold} onChange={(e) => setSubBold(e.target.checked)} /> ตัวหนา</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={subItalic} onChange={(e) => setSubItalic(e.target.checked)} /> ตัวเอียง</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={subBgBox} onChange={(e) => setSubBgBox(e.target.checked)} /> กล่องพื้นหลังดำ</label>
               </div>
             </div>
           </div>
           <div className="col-span-6 bg-slate-900 rounded-xl border border-slate-800 flex flex-col overflow-hidden">
-            <div className="p-3 border-b border-slate-800 font-semibold text-sm">รายการซับไตเติล (แก้ไขได้ทันที)</div>
+            <div className="p-3 border-b border-slate-800 font-semibold text-sm">รายการซับไตเติล (คลิกเวลาเพื่อกระโดดไปดูพรีวิวได้)</div>
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
               {subtitles.map((sub) => (
-                <div key={sub.id} className="p-3 rounded-lg bg-slate-950/70 border border-slate-800">
-                  <div className="text-xs text-indigo-400 mb-1">#{sub.id} | {sub.start} → {sub.end}</div>
+                <div key={sub.id} className={`p-3 rounded-lg border ${activeSub?.id === sub.id ? "bg-indigo-950/40 border-indigo-500" : "bg-slate-950/70 border-slate-800"}`}>
+                  <button onClick={() => { if (videoRef.current) videoRef.current.currentTime = srtTimeToSec(sub.start); }}
+                    className="text-xs text-indigo-400 hover:underline mb-1">#{sub.id} | {sub.start} → {sub.end}</button>
                   <div className="text-xs text-slate-500 mb-1">{sub.original}</div>
                   <textarea rows={2} value={sub.translated}
                     onChange={(e) => setSubtitles((prev) => prev.map((s) => s.id === sub.id ? { ...s, translated: e.target.value } : s))}
@@ -397,9 +482,7 @@ export default function App() {
                 <option value="ja">ญี่ปุ่น → ไทย</option><option value="ko">เกาหลี → ไทย</option>
               </select>
               <input type="number" value={whisperBeamSize} onChange={(e) => setWhisperBeamSize(Number(e.target.value))} className="bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm" placeholder="Beam Size" />
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={whisperVad} onChange={(e) => setWhisperVad(e.target.checked)} /> เปิด VAD Filter
-              </label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={whisperVad} onChange={(e) => setWhisperVad(e.target.checked)} /> เปิด VAD Filter</label>
             </div>
             {translateEnabled && (
               <div className="space-y-3">
@@ -431,7 +514,7 @@ export default function App() {
                       <button onClick={handleSelectModelFile} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded text-sm flex items-center gap-1"><FolderOpen className="w-4 h-4" /> เลือกไฟล์เอง</button>
                     </div>
                     <div className="flex gap-2">
-                      <input value={modelUrlInput} onChange={(e) => setModelUrlInput(e.target.value)} placeholder="หรือวางลิงก์ดาวน์โหลดตรง (.gguf จาก Hugging Face)..." className="flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm" />
+                      <input value={modelUrlInput} onChange={(e) => setModelUrlInput(e.target.value)} placeholder="หรือวางลิงก์ .gguf จาก Hugging Face (แปลง /blob/ ให้อัตโนมัติ)..." className="flex-1 bg-slate-800 border border-slate-700 rounded px-3 py-1.5 text-sm" />
                       <button disabled={!!installingEngine} onClick={handleDownloadModelUrl} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded text-sm flex items-center gap-1">
                         <CloudDownload className="w-4 h-4" />{installingEngine === "model" ? "กำลังโหลด..." : "โหลดจากลิงก์"}
                       </button>
@@ -447,14 +530,38 @@ export default function App() {
                         </div>
                       </div>
                     )}
-                    <div className="grid grid-cols-4 gap-2 text-xs">
-                      <input type="number" value={preset.gpu_layers} onChange={(e) => setPreset({ ...preset, gpu_layers: Number(e.target.value) })} className="bg-slate-800 rounded px-2 py-1.5" placeholder="GPU Layers" />
-                      <input type="number" value={preset.context_length} onChange={(e) => setPreset({ ...preset, context_length: Number(e.target.value) })} className="bg-slate-800 rounded px-2 py-1.5" placeholder="Context" />
-                      <select value={preset.kv_cache_type} onChange={(e) => setPreset({ ...preset, kv_cache_type: e.target.value })} className="bg-slate-800 rounded px-2 py-1.5">
-                        <option value="f16">f16</option><option value="q8_0">q8_0</option><option value="q4_0">q4_0</option>
-                      </select>
-                      <input type="number" step="0.05" value={preset.temperature} onChange={(e) => setPreset({ ...preset, temperature: Number(e.target.value) })} className="bg-slate-800 rounded px-2 py-1.5" placeholder="Temp" />
-                    </div>
+                    <button onClick={() => setShowAdvancedLlm(!showAdvancedLlm)} className="text-xs text-indigo-400 hover:underline">
+                      {showAdvancedLlm ? "▼ ซ่อนตั้งค่าขั้นสูง (LM Studio Parameters)" : "▶ เปิดตั้งค่าขั้นสูง (LM Studio Parameters)"}
+                    </button>
+                    {showAdvancedLlm && (
+                      <div className="grid grid-cols-4 gap-2 text-xs pt-1">
+                        <label className="space-y-1"><span className="text-slate-400">GPU Layers</span>
+                          <input type="number" value={preset.gpu_layers} onChange={(e) => setPreset({ ...preset, gpu_layers: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">Context Length</span>
+                          <input type="number" value={preset.context_length} onChange={(e) => setPreset({ ...preset, context_length: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">Batch Size</span>
+                          <input type="number" value={preset.batch_size} onChange={(e) => setPreset({ ...preset, batch_size: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">CPU Threads</span>
+                          <input type="number" value={preset.cpu_threads} onChange={(e) => setPreset({ ...preset, cpu_threads: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">Temperature</span>
+                          <input type="number" step="0.05" value={preset.temperature} onChange={(e) => setPreset({ ...preset, temperature: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">Top-P</span>
+                          <input type="number" step="0.05" value={preset.top_p} onChange={(e) => setPreset({ ...preset, top_p: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">Top-K</span>
+                          <input type="number" value={preset.top_k} onChange={(e) => setPreset({ ...preset, top_k: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">Min-P</span>
+                          <input type="number" step="0.01" value={preset.min_p} onChange={(e) => setPreset({ ...preset, min_p: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">Repeat Penalty</span>
+                          <input type="number" step="0.05" value={preset.repeat_penalty} onChange={(e) => setPreset({ ...preset, repeat_penalty: Number(e.target.value) })} className="w-full bg-slate-800 rounded px-2 py-1.5" /></label>
+                        <label className="space-y-1"><span className="text-slate-400">KV Cache</span>
+                          <select value={preset.kv_cache_type} onChange={(e) => setPreset({ ...preset, kv_cache_type: e.target.value })} className="w-full bg-slate-800 rounded px-2 py-1.5">
+                            <option value="f16">f16</option><option value="q8_0">q8_0</option><option value="q4_0">q4_0</option>
+                          </select></label>
+                        <label className="col-span-2 flex items-center gap-2 pt-4">
+                          <input type="checkbox" checked={preset.flash_attention} onChange={(e) => setPreset({ ...preset, flash_attention: e.target.checked })} /> เปิด Flash Attention / KV Quant
+                        </label>
+                      </div>
+                    )}
                   </div>
                 )}
                 {preset.engine_type === "api" && (
@@ -464,11 +571,7 @@ export default function App() {
                     <input type="password" value={preset.api_key} onChange={(e) => setPreset({ ...preset, api_key: e.target.value })} placeholder="API Key" className="bg-slate-800 rounded px-3 py-2" />
                   </div>
                 )}
-                <div className="flex gap-2">
-                  <button onClick={() => setPreset({ ...preset, mode: "Fast" })} className={`flex-1 py-2 rounded text-sm border ${preset.mode === "Fast" ? "bg-amber-600 border-amber-400" : "bg-slate-800 border-slate-700"}`}>⚡ โหมดเร็ว</button>
-                  <button onClick={() => setPreset({ ...preset, mode: "DeepThink" })} className={`flex-1 py-2 rounded text-sm border ${preset.mode === "DeepThink" ? "bg-indigo-600 border-indigo-400" : "bg-slate-800 border-slate-700"}`}>🧠 โหมดคิดเยอะ</button>
-                </div>
-                <textarea rows={3} value={preset.system_prompt} onChange={(e) => setPreset({ ...preset, system_prompt: e.target.value })} className="w-full bg-slate-800 border border-slate-700 rounded p-2 text-sm" />
+                <textarea rows={3} value={preset.system_prompt} onChange={(e) => setPreset({ ...preset, system_prompt: e.target.value })} className="w-full bg-slate-800 border border-slate-700 rounded p-2 text-sm" placeholder="System Prompt สำหรับคุมสไตล์การแปล..." />
               </div>
             )}
             <div className="flex justify-end gap-2">
@@ -484,17 +587,30 @@ export default function App() {
           <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4">
             <h3 className="text-lg font-bold flex items-center gap-2"><Download className="w-5 h-5 text-emerald-400" /> Export วิดีโอพร้อมซับ</h3>
             <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => setUseGpuExport(true)} className={`py-2 rounded text-sm border flex items-center justify-center gap-1 ${useGpuExport ? "bg-emerald-600 border-emerald-400" : "bg-slate-800 border-slate-700"}`}><Zap className="w-4 h-4" /> GPU</button>
-              <button onClick={() => setUseGpuExport(false)} className={`py-2 rounded text-sm border flex items-center justify-center gap-1 ${!useGpuExport ? "bg-emerald-600 border-emerald-400" : "bg-slate-800 border-slate-700"}`}><Cpu className="w-4 h-4" /> CPU</button>
+              <button disabled={isExporting} onClick={() => setUseGpuExport(true)} className={`py-2 rounded text-sm border flex items-center justify-center gap-1 ${useGpuExport ? "bg-emerald-600 border-emerald-400" : "bg-slate-800 border-slate-700"}`}><Zap className="w-4 h-4" /> GPU</button>
+              <button disabled={isExporting} onClick={() => setUseGpuExport(false)} className={`py-2 rounded text-sm border flex items-center justify-center gap-1 ${!useGpuExport ? "bg-emerald-600 border-emerald-400" : "bg-slate-800 border-slate-700"}`}><Cpu className="w-4 h-4" /> CPU</button>
             </div>
-            <select value={encoderPreset} onChange={(e) => setEncoderPreset(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm">
+            <select disabled={isExporting} value={encoderPreset} onChange={(e) => setEncoderPreset(e.target.value)} className="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 text-sm">
               <option value="ultrafast">Ultrafast</option><option value="fast">Fast (แนะนำ)</option>
               <option value="medium">Medium</option><option value="slow">Slow</option>
             </select>
-            {exportStatus && <p className="text-sm text-amber-400">{exportStatus}</p>}
+            {exportProgress && (
+              <div className="p-3 rounded-xl bg-slate-950 border border-emerald-500/40 space-y-1.5">
+                <div className="flex justify-between text-xs text-emerald-300">
+                  <span>{exportProgress.status} ({exportProgress.speed})</span>
+                  <span className="font-bold">{exportProgress.percent.toFixed(1)}%</span>
+                </div>
+                <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div className="h-full bg-emerald-500 transition-all duration-300" style={{ width: `${Math.min(100, exportProgress.percent)}%` }} />
+                </div>
+              </div>
+            )}
+            {exportStatus && !exportProgress && <p className="text-sm text-amber-400">{exportStatus}</p>}
             <div className="flex justify-end gap-2">
-              <button onClick={() => setShowExportModal(false)} className="px-4 py-2 rounded bg-slate-800 text-sm">ปิด</button>
-              <button onClick={handleExportVideo} className="px-5 py-2 rounded bg-emerald-600 font-semibold text-sm">เริ่ม Export</button>
+              <button disabled={isExporting} onClick={() => setShowExportModal(false)} className="px-4 py-2 rounded bg-slate-800 text-sm disabled:opacity-40">ปิด</button>
+              <button disabled={isExporting} onClick={handleExportVideo} className="px-5 py-2 rounded bg-emerald-600 font-semibold text-sm disabled:opacity-40">
+                {isExporting ? "กำลัง Export..." : "เริ่ม Export"}
+              </button>
             </div>
           </div>
         </div>
