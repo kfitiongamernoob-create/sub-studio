@@ -35,8 +35,21 @@ pub struct PipelineProgress {
     pub log: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubsetProgress {
+    pub percent: f64,
+    pub current: usize,
+    pub total: usize,
+    pub stage: String,
+    pub log: String,
+}
+
 fn emit_progress(app: &AppHandle, percent: f64, stage: &str, log: &str) {
     let _ = app.emit("pipeline-progress", PipelineProgress { percent, stage: stage.into(), log: log.into() });
+}
+
+fn emit_subset(app: &AppHandle, percent: f64, current: usize, total: usize, stage: &str, log: &str) {
+    let _ = app.emit("subset-progress", SubsetProgress { percent, current, total, stage: stage.into(), log: log.into() });
 }
 
 fn kill_pid(pid: u32) {
@@ -118,13 +131,23 @@ async fn start_llama_if_needed(
     client: &reqwest::Client,
     llama_bin: &str,
     preset: &ModelPreset,
+    is_subset: bool,
+    total_subset: usize,
 ) -> Result<(String, u32), String> {
     if preset.engine_type != "local_gguf" {
         if preset.api_url.trim().is_empty() { return Err("กรุณากรอก API URL ก่อนเริ่มแปล".into()); }
         return Ok((preset.api_url.clone(), 0));
     }
     if preset.model_path.trim().is_empty() { return Err("กรุณาเลือกไฟล์โมเดล .gguf ก่อนเริ่มแปล".into()); }
-    emit_progress(app, 56.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", &preset.model_path);
+
+    kill_pid(ACTIVE_PID.swap(0, Ordering::SeqCst));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    if is_subset {
+        emit_subset(app, 8.0, 0, total_subset, "กำลังโหลดโมเดล .gguf ขึ้น GPU...", &preset.model_path);
+    } else {
+        emit_progress(app, 56.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", &preset.model_path);
+    }
 
     let mut cmd = Command::new(llama_bin);
     if let Some(parent) = Path::new(llama_bin).parent() {
@@ -164,27 +187,44 @@ async fn start_llama_if_needed(
                 if !t.is_empty() {
                     if let Ok(mut g) = err_buf.lock() { *g = t.to_string(); }
                     if t.to_lowercase().contains("error") || t.contains("loaded") || t.contains("listening") {
-                        emit_progress(&app_err, 58.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", t);
+                        if is_subset {
+                            emit_subset(&app_err, 12.0, 0, total_subset, "กำลังโหลดโมเดล .gguf ขึ้น GPU...", t);
+                        } else {
+                            emit_progress(&app_err, 58.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", t);
+                        }
                     }
                 }
             }
         });
     }
 
-    for _ in 0..120 {
+    // รอได้สูงสุด 300 วินาที (5 นาที) พร้อมอัปเดตเวลาทุก 2 วินาที
+    for tick in 0..600 {
         if CANCEL_FLAG.load(Ordering::SeqCst) { kill_pid(pid); return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
         if let Ok(Some(exit_st)) = child.try_wait() {
             let err_txt = last_err.lock().map(|g| g.clone()).unwrap_or_default();
             return Err(format!("llama-server หยุดทำงานกลางคัน ({}): {}", exit_st, err_txt));
         }
         if let Ok(r) = client.get("http://127.0.0.1:18080/health").send().await {
-            if r.status().is_success() { return Ok(("http://127.0.0.1:18080/v1/chat/completions".into(), pid)); }
+            if r.status().is_success() {
+                return Ok(("http://127.0.0.1:18080/v1/chat/completions".into(), pid));
+            }
+        }
+        if tick > 0 && tick % 4 == 0 {
+            let sec = tick / 2;
+            let msg = format!("กำลังโหลดโมเดลขึ้น GPU... ({} วิ)", sec);
+            if is_subset {
+                emit_subset(app, 15.0, 0, total_subset, &msg, "");
+            } else {
+                emit_progress(app, 58.0, &format!("ขั้นที่ 3/3: {}", msg), "");
+            }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+
     kill_pid(pid);
     let err_txt = last_err.lock().map(|g| g.clone()).unwrap_or_default();
-    Err(format!("llama-server โหลดโมเดลไม่ทันเวลา (60 วิ): {}", err_txt))
+    Err(format!("llama-server โหลดโมเดลไม่ทันเวลา (เกิน 5 นาที): {}", err_txt))
 }
 
 pub async fn translate_subset(
@@ -196,25 +236,36 @@ pub async fn translate_subset(
 ) -> Result<Vec<SubtitleItem>, String> {
     CANCEL_FLAG.store(false, Ordering::SeqCst);
     let target_set: HashSet<usize> = selected_ids.into_iter().collect();
-    if target_set.is_empty() { return Ok(subtitles); }
+    let total_sel = target_set.len();
+    if total_sel == 0 { return Ok(subtitles); }
 
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.4.0").build().map_err(|e| e.to_string())?;
+    emit_subset(app, 5.0, 0, total_sel, "กำลังเตรียมระบบแปล...", &format!("เลือกไว้ทั้งหมด {} ประโยค", total_sel));
+
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.5.0").build().map_err(|e| e.to_string())?;
 
     if preset.engine_type == "normal" {
+        let mut done = 0usize;
         for sub in subtitles.iter_mut() {
-            if target_set.contains(&sub.id) {
-                if let Ok(th) = translate_google_free(&client, &sub.original).await {
-                    sub.translated = th;
-                }
-                tokio::time::sleep(Duration::from_millis(80)).await;
+            if !target_set.contains(&sub.id) { continue; }
+            if CANCEL_FLAG.load(Ordering::SeqCst) { return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
+            if let Ok(th) = translate_google_free(&client, &sub.original).await {
+                sub.translated = th;
             }
+            done += 1;
+            let pct = 15.0 + (done as f64 / total_sel as f64) * 83.0;
+            emit_subset(app, pct, done, total_sel, &format!("กำลังแปล ({}/{})", done, total_sel), &format!("#{}: {} → {}", sub.id, sub.original, sub.translated));
+            tokio::time::sleep(Duration::from_millis(80)).await;
         }
+        emit_subset(app, 100.0, total_sel, total_sel, "แปลเสร็จสมบูรณ์!", "อัปเดตข้อความซับเรียบร้อยแล้ว");
         return Ok(subtitles);
     }
 
-    let (endpoint, llama_pid) = start_llama_if_needed(app, &client, llama_bin, preset).await?;
+    let (endpoint, llama_pid) = start_llama_if_needed(app, &client, llama_bin, preset, true, total_sel).await?;
+    emit_subset(app, 20.0, 0, total_sel, "โมเดลพร้อมแล้ว กำลังเริ่มแปล...", "เชื่อมต่อสำเร็จ");
+
     let originals: Vec<String> = subtitles.iter().map(|s| s.original.clone()).collect();
     let total = subtitles.len();
+    let mut done = 0usize;
     let mut consecutive_errors = 0usize;
 
     for (idx, sub) in subtitles.iter_mut().enumerate() {
@@ -254,16 +305,22 @@ pub async fn translate_subset(
                         if !cleaned.is_empty() { sub.translated = cleaned; }
                     }
                 }
+                done += 1;
+                let pct = 20.0 + (done as f64 / total_sel as f64) * 78.0;
+                emit_subset(app, pct, done, total_sel, &format!("กำลังแปล ({}/{})", done, total_sel), &format!("#{}: {} → {}", sub.id, sub.original, sub.translated));
             }
             Ok(resp) => {
                 consecutive_errors += 1;
+                let st = resp.status();
+                emit_subset(app, 20.0 + (done as f64 / total_sel as f64) * 78.0, done, total_sel, "พบข้อผิดพลาดชั่วคราว", &format!("#{} HTTP {}", sub.id, st));
                 if consecutive_errors >= 3 {
                     kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
-                    return Err(format!("แปลภาษาไม่สำเร็จ (HTTP {})", resp.status()));
+                    return Err(format!("แปลภาษาไม่สำเร็จ (HTTP {})", st));
                 }
             }
             Err(e) => {
                 consecutive_errors += 1;
+                emit_subset(app, 20.0 + (done as f64 / total_sel as f64) * 78.0, done, total_sel, "เชื่อมต่อไม่สำเร็จ", &format!("#{} {}", sub.id, e));
                 if consecutive_errors >= 3 {
                     kill_pid(llama_pid); ACTIVE_PID.store(0, Ordering::SeqCst);
                     return Err(format!("เชื่อมต่อระบบแปลไม่ได้: {}", e));
@@ -274,6 +331,7 @@ pub async fn translate_subset(
 
     kill_pid(llama_pid);
     ACTIVE_PID.store(0, Ordering::SeqCst);
+    emit_subset(app, 100.0, total_sel, total_sel, "แปลเสร็จสมบูรณ์! เคลียร์ VRAM เรียบร้อย", "อัปเดตข้อความซับทั้งหมดแล้ว");
     Ok(subtitles)
 }
 
@@ -350,7 +408,8 @@ pub async fn run_transcribe_and_translate(
     .map_err(|e| e.to_string())?;
     status_res?;
 
-    emit_progress(app, 50.0, "ขั้นที่ 2/3: เคลียร์ VRAM และอ่านไฟล์ซับไตเติล...", "ถอดเสียงเสร็จสมบูรณ์ กำลังอ่านไฟล์ .srt");
+    emit_progress(app, 52.0, "ขั้นที่ 2/3: เคลียร์ VRAM และอ่านไฟล์ซับไตเติล...", "รอการ์ดจอคืนหน่วยความจำ VRAM 1.5 วินาที...");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
 
     let srt_path = find_first_srt(&out_dir).ok_or_else(|| "ไม่พบไฟล์ .srt หลังถอดเสียงเสร็จ".to_string())?;
     let srt_content = fs::read_to_string(&srt_path).map_err(|e| format!("อ่านไฟล์ SRT ไม่ได้: {}", e))?;
@@ -364,7 +423,7 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.4.0").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.5.0").build().map_err(|e| e.to_string())?;
 
     if preset.engine_type == "normal" {
         emit_progress(app, 55.0, "ขั้นที่ 3/3: กำลังแปลภาษาด้วยโหมดแปลปกติ...", "เชื่อมต่อระบบแปลภาษาไทย...");
@@ -382,7 +441,7 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    let (endpoint, llama_pid) = start_llama_if_needed(app, &client, llama_bin, preset).await?;
+    let (endpoint, llama_pid) = start_llama_if_needed(app, &client, llama_bin, preset, false, 0).await?;
     let originals: Vec<String> = subtitles.iter().map(|s| s.original.clone()).collect();
     let total = subtitles.len();
     let mut consecutive_errors = 0usize;
