@@ -1,3 +1,24 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background-color: #020617;
+  color: #f1f5f9;
+}
+
+select, option, input, textarea {
+  background-color: #1e293b;
+  color: #f1f5f9;
+}
+
+select option {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
