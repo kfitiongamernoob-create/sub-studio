@@ -67,8 +67,14 @@ pub fn cancel_current_pipeline() {
 
 fn strip_think_tags(raw: &str) -> String {
     let mut s = raw.to_string();
-    while let (Some(a), Some(b)) = (s.find("<think>"), s.find("</think>")) {
-        if b > a { s.replace_range(a..b + 8, ""); } else { break; }
+    for (open_tag, close_tag) in [
+        ("<think>", "</think>"),
+        ("<|thought|>", "<|/thought|>"),
+        ("<|channel>thought", "<channel|>"),
+    ] {
+        while let (Some(a), Some(b)) = (s.find(open_tag), s.find(close_tag)) {
+            if b > a { s.replace_range(a..b + close_tag.len(), ""); } else { break; }
+        }
     }
     s.trim().trim_matches('"').trim_matches('\'').to_string()
 }
@@ -198,7 +204,6 @@ async fn start_llama_if_needed(
         });
     }
 
-    // รอได้สูงสุด 300 วินาที (5 นาที) พร้อมอัปเดตเวลาทุก 2 วินาที
     for tick in 0..600 {
         if CANCEL_FLAG.load(Ordering::SeqCst) { kill_pid(pid); return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
         if let Ok(Some(exit_st)) = child.try_wait() {
@@ -227,6 +232,24 @@ async fn start_llama_if_needed(
     Err(format!("llama-server โหลดโมเดลไม่ทันเวลา (เกิน 5 นาที): {}", err_txt))
 }
 
+fn build_llm_body(preset: &ModelPreset, user_prompt: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": if preset.engine_type == "api" { &preset.api_model } else { "local" },
+        "temperature": preset.temperature,
+        "top_p": preset.top_p,
+        "top_k": preset.top_k,
+        "min_p": preset.min_p,
+        "repeat_penalty": preset.repeat_penalty,
+        "chat_template_kwargs": {
+            "enable_thinking": preset.enable_thinking
+        },
+        "messages": [
+            { "role": "system", "content": format!("{} แปลเฉพาะบรรทัด [แปลประโยคนี้] เป็นภาษาไทยที่ลื่นไหลเป็นธรรมชาติ ตอบเฉพาะคำแปลภาษาไทยเท่านั้น ห้ามอธิบายเพิ่ม ห้ามใส่คำว่า [แปลประโยคนี้]", preset.system_prompt) },
+            { "role": "user", "content": user_prompt }
+        ]
+    })
+}
+
 pub async fn translate_subset(
     app: &AppHandle,
     llama_bin: &str,
@@ -241,7 +264,7 @@ pub async fn translate_subset(
 
     emit_subset(app, 5.0, 0, total_sel, "กำลังเตรียมระบบแปล...", &format!("เลือกไว้ทั้งหมด {} ประโยค", total_sel));
 
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.5.0").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.5.2").build().map_err(|e| e.to_string())?;
 
     if preset.engine_type == "normal" {
         let mut done = 0usize;
@@ -277,19 +300,7 @@ pub async fn translate_subset(
         let prev_ctx = if idx > 0 { originals[idx - 1].as_str() } else { "(เริ่มต้นคลิป)" };
         let next_ctx = if idx + 1 < total { originals[idx + 1].as_str() } else { "(จบคลิป)" };
         let user_prompt = format!("บริบทก่อนหน้า: {}\n[แปลประโยคนี้]: {}\nบริบทถัดไป: {}", prev_ctx, sub.original, next_ctx);
-
-        let body = serde_json::json!({
-            "model": if preset.engine_type == "api" { &preset.api_model } else { "local" },
-            "temperature": preset.temperature,
-            "top_p": preset.top_p,
-            "top_k": preset.top_k,
-            "min_p": preset.min_p,
-            "repeat_penalty": preset.repeat_penalty,
-            "messages": [
-                { "role": "system", "content": format!("{} แปลเฉพาะบรรทัด [แปลประโยคนี้] เป็นภาษาไทยที่ลื่นไหลเป็นธรรมชาติ ตอบเฉพาะคำแปลภาษาไทยเท่านั้น ห้ามอธิบายเพิ่ม ห้ามใส่คำว่า [แปลประโยคนี้]", preset.system_prompt) },
-                { "role": "user", "content": user_prompt }
-            ]
-        });
+        let body = build_llm_body(preset, &user_prompt);
 
         let mut req = client.post(&endpoint).json(&body);
         if preset.engine_type == "api" && !preset.api_key.trim().is_empty() {
@@ -423,7 +434,7 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.5.0").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.5.2").build().map_err(|e| e.to_string())?;
 
     if preset.engine_type == "normal" {
         emit_progress(app, 55.0, "ขั้นที่ 3/3: กำลังแปลภาษาด้วยโหมดแปลปกติ...", "เชื่อมต่อระบบแปลภาษาไทย...");
@@ -455,19 +466,7 @@ pub async fn run_transcribe_and_translate(
         let prev_ctx = if idx > 0 { originals[idx - 1].as_str() } else { "(เริ่มต้นคลิป)" };
         let next_ctx = if idx + 1 < total { originals[idx + 1].as_str() } else { "(จบคลิป)" };
         let user_prompt = format!("บริบทก่อนหน้า: {}\n[แปลประโยคนี้]: {}\nบริบทถัดไป: {}", prev_ctx, sub.original, next_ctx);
-
-        let body = serde_json::json!({
-            "model": if preset.engine_type == "api" { &preset.api_model } else { "local" },
-            "temperature": preset.temperature,
-            "top_p": preset.top_p,
-            "top_k": preset.top_k,
-            "min_p": preset.min_p,
-            "repeat_penalty": preset.repeat_penalty,
-            "messages": [
-                { "role": "system", "content": format!("{} แปลเฉพาะบรรทัด [แปลประโยคนี้] เป็นภาษาไทยที่ลื่นไหลเป็นธรรมชาติ ตอบเฉพาะคำแปลภาษาไทยเท่านั้น ห้ามอธิบายเพิ่ม ห้ามใส่คำว่า [แปลประโยคนี้]", preset.system_prompt) },
-                { "role": "user", "content": user_prompt }
-            ]
-        });
+        let body = build_llm_body(preset, &user_prompt);
 
         let mut req = client.post(&endpoint).json(&body);
         if preset.engine_type == "api" && !preset.api_key.trim().is_empty() {
