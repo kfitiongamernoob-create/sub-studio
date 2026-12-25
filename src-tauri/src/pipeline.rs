@@ -35,54 +35,28 @@ pub struct PipelineProgress {
 }
 
 fn emit_progress(app: &AppHandle, percent: f64, stage: &str, log: &str) {
-    let _ = app.emit(
-        "pipeline-progress",
-        PipelineProgress {
-            percent,
-            stage: stage.to_string(),
-            log: log.to_string(),
-        },
-    );
+    let _ = app.emit("pipeline-progress", PipelineProgress { percent, stage: stage.into(), log: log.into() });
 }
 
 fn kill_pid(pid: u32) {
-    if pid == 0 {
-        return;
-    }
+    if pid == 0 { return; }
     #[cfg(target_os = "windows")]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+    { let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
     #[cfg(not(target_os = "windows"))]
-    {
-        let _ = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+    { let _ = Command::new("kill").args(["-9", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
 }
 
 pub fn cancel_current_pipeline() {
     CANCEL_FLAG.store(true, Ordering::SeqCst);
-    let pid = ACTIVE_PID.swap(0, Ordering::SeqCst);
-    kill_pid(pid);
+    kill_pid(ACTIVE_PID.swap(0, Ordering::SeqCst));
 }
 
 fn strip_think_tags(raw: &str) -> String {
     let mut s = raw.to_string();
     while let (Some(a), Some(b)) = (s.find("<think>"), s.find("</think>")) {
-        if b > a {
-            s.replace_range(a..b + 8, "");
-        } else {
-            break;
-        }
+        if b > a { s.replace_range(a..b + 8, ""); } else { break; }
     }
-    s.trim().to_string()
+    s.trim().trim_matches('"').trim_matches('\'').to_string()
 }
 
 fn parse_srt(content: &str) -> Vec<SubtitleItem> {
@@ -111,9 +85,7 @@ fn find_first_srt(dir: &Path) -> Option<PathBuf> {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
-                if let Some(found) = find_first_srt(&p) {
-                    return Some(found);
-                }
+                if let Some(found) = find_first_srt(&p) { return Some(found); }
             } else if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("srt")).unwrap_or(false) {
                 return Some(p);
             }
@@ -125,34 +97,19 @@ fn find_first_srt(dir: &Path) -> Option<PathBuf> {
 async fn translate_google_free(client: &reqwest::Client, text: &str) -> Result<String, String> {
     let resp = client
         .get("https://translate.googleapis.com/translate_a/single")
-        .query(&[
-            ("client", "gtx"),
-            ("sl", "auto"),
-            ("tl", "th"),
-            ("dt", "t"),
-            ("q", text),
-        ])
+        .query(&[("client", "gtx"), ("sl", "auto"), ("tl", "th"), ("dt", "t"), ("q", text)])
         .send()
         .await
         .map_err(|e| format!("เชื่อมต่อระบบแปลฟรีไม่ได้: {}", e))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("ระบบแปลฟรีตอบกลับสถานะผิดพลาด: {}", resp.status()));
-    }
+    if !resp.status().is_success() { return Err(format!("สถานะผิดพลาด: {}", resp.status())); }
     let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let mut out = String::new();
     if let Some(arr) = json[0].as_array() {
         for seg in arr {
-            if let Some(part) = seg[0].as_str() {
-                out.push_str(part);
-            }
+            if let Some(part) = seg[0].as_str() { out.push_str(part); }
         }
     }
-    if out.trim().is_empty() {
-        Ok(text.to_string())
-    } else {
-        Ok(out.trim().to_string())
-    }
+    Ok(if out.trim().is_empty() { text.to_string() } else { out.trim().to_string() })
 }
 
 pub async fn run_transcribe_and_translate(
@@ -182,15 +139,8 @@ pub async fn run_transcribe_and_translate(
 
     let status_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut cmd = Command::new(&w_bin);
-        cmd.arg(&v_path)
-            .args(["--model", "large-v3"])
-            .args(["--language", &lang])
-            .args(["--output_format", "srt"])
-            .arg("--output_dir")
-            .arg(&o_dir);
-        for a in whisper_args {
-            cmd.arg(a);
-        }
+        cmd.arg(&v_path).args(["--model", "large-v3", "--language", &lang, "--output_format", "srt"]).arg("--output_dir").arg(&o_dir);
+        for a in whisper_args { cmd.arg(a); }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| format!("เรียกใช้ Whisper ไม่ได้: {}", e))?;
@@ -214,15 +164,10 @@ pub async fn run_transcribe_and_translate(
         let mut pct = 10.0_f64;
         if let Some(stdout) = child.stdout.take() {
             for line in BufReader::new(stdout).lines().flatten() {
-                if CANCEL_FLAG.load(Ordering::SeqCst) {
-                    let _ = child.kill();
-                    return Err("ผู้ใช้ยกเลิกการทำงาน".into());
-                }
+                if CANCEL_FLAG.load(Ordering::SeqCst) { let _ = child.kill(); return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
                 let t = line.trim();
                 if !t.is_empty() {
-                    if pct < 48.0 {
-                        pct += 0.4;
-                    }
+                    if pct < 48.0 { pct += 0.4; }
                     emit_progress(&app_clone, pct, "ขั้นที่ 1/3: กำลังถอดเสียง (GPU)...", t);
                 }
             }
@@ -232,17 +177,12 @@ pub async fn run_transcribe_and_translate(
         ACTIVE_PID.store(0, Ordering::SeqCst);
         let last_err = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
 
-        if CANCEL_FLAG.load(Ordering::SeqCst) {
-            return Err("ผู้ใช้ยกเลิกการทำงาน".into());
-        }
-        if !status.success() {
-            return Err(format!("ถอดเสียงไม่สำเร็จ: {}", last_err));
-        }
+        if CANCEL_FLAG.load(Ordering::SeqCst) { return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
+        if !status.success() { return Err(format!("ถอดเสียงไม่สำเร็จ: {}", last_err)); }
         Ok(())
     })
     .await
     .map_err(|e| e.to_string())?;
-
     status_res?;
 
     emit_progress(app, 50.0, "ขั้นที่ 2/3: เคลียร์ VRAM และอ่านไฟล์ซับไตเติล...", "ถอดเสียงเสร็จสมบูรณ์ กำลังอ่านไฟล์ .srt");
@@ -259,34 +199,17 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .user_agent("SubStudio/0.2.5")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(120)).user_agent("SubStudio/0.3.0").build().map_err(|e| e.to_string())?;
 
-    // --- โหมดแปลปกติ (Google Translate ฟรี) ---
     if preset.engine_type == "normal" {
         emit_progress(app, 55.0, "ขั้นที่ 3/3: กำลังแปลภาษาด้วยโหมดแปลปกติ...", "เชื่อมต่อระบบแปลภาษาไทย...");
         let total = subtitles.len();
         for (idx, sub) in subtitles.iter_mut().enumerate() {
-            if CANCEL_FLAG.load(Ordering::SeqCst) {
-                return Err("ผู้ใช้ยกเลิกการทำงาน".into());
-            }
+            if CANCEL_FLAG.load(Ordering::SeqCst) { return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
             let pct = 55.0 + ((idx + 1) as f64 / total as f64) * 43.0;
-            match translate_google_free(&client, &sub.original).await {
-                Ok(th) => {
-                    sub.translated = th.clone();
-                    emit_progress(
-                        app,
-                        pct,
-                        &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total),
-                        &format!("#{}: {} → {}", sub.id, sub.original, th),
-                    );
-                }
-                Err(e) => {
-                    emit_progress(app, pct, &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total), &format!("#{} ผิดพลาด: {}", sub.id, e));
-                }
+            if let Ok(th) = translate_google_free(&client, &sub.original).await {
+                sub.translated = th.clone();
+                emit_progress(app, pct, &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total), &format!("#{}: {} → {}", sub.id, sub.original, th));
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
@@ -294,12 +217,9 @@ pub async fn run_transcribe_and_translate(
         return Ok(PipelineResult { subtitles, total_words });
     }
 
-    // --- โหมดโมเดลในเครื่อง (.gguf) หรือ API ---
     let mut llama_child_pid: u32 = 0;
     let endpoint = if preset.engine_type == "local_gguf" {
-        if preset.model_path.trim().is_empty() {
-            return Err("กรุณาเลือกไฟล์โมเดล .gguf ก่อนเริ่มแปล".into());
-        }
+        if preset.model_path.trim().is_empty() { return Err("กรุณาเลือกไฟล์โมเดล .gguf ก่อนเริ่มแปล".into()); }
         emit_progress(app, 56.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", &preset.model_path);
 
         let mut cmd = Command::new(llama_bin);
@@ -308,11 +228,7 @@ pub async fn run_transcribe_and_translate(
             #[cfg(target_os = "linux")]
             {
                 let old_ld = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-                let new_ld = if old_ld.is_empty() {
-                    parent.to_string_lossy().to_string()
-                } else {
-                    format!("{}:{}", parent.to_string_lossy(), old_ld)
-                };
+                let new_ld = if old_ld.is_empty() { parent.to_string_lossy().to_string() } else { format!("{}:{}", parent.to_string_lossy(), old_ld) };
                 cmd.env("LD_LIBRARY_PATH", new_ld);
             }
         }
@@ -322,10 +238,13 @@ pub async fn run_transcribe_and_translate(
             "--port", "18080",
             "-ngl", &preset.gpu_layers.to_string(),
             "-c", &preset.context_length.to_string(),
-            "-t", &preset.cpu_threads.to_string(),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+            "-b", &preset.batch_size.max(64).to_string(),
+            "-t", &preset.cpu_threads.max(1).to_string(),
+        ]);
+        if preset.flash_attention && preset.kv_cache_type != "f16" {
+            cmd.args(["-ctk", &preset.kv_cache_type, "-ctv", &preset.kv_cache_type]);
+        }
+        cmd.stdout(Stdio::null()).stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| format!("เปิด llama-server ไม่สำเร็จ: {}", e))?;
         llama_child_pid = child.id();
@@ -339,9 +258,7 @@ pub async fn run_transcribe_and_translate(
                 for line in BufReader::new(stderr).lines().flatten() {
                     let t = line.trim();
                     if !t.is_empty() {
-                        if let Ok(mut g) = err_buf.lock() {
-                            *g = t.to_string();
-                        }
+                        if let Ok(mut g) = err_buf.lock() { *g = t.to_string(); }
                         if t.to_lowercase().contains("error") || t.contains("loaded") || t.contains("listening") {
                             emit_progress(&app_err, 58.0, "ขั้นที่ 3/3: กำลังโหลดโมเดล .gguf ขึ้น GPU...", t);
                         }
@@ -352,19 +269,13 @@ pub async fn run_transcribe_and_translate(
 
         let mut ready = false;
         for _ in 0..120 {
-            if CANCEL_FLAG.load(Ordering::SeqCst) {
-                kill_pid(llama_child_pid);
-                return Err("ผู้ใช้ยกเลิกการทำงาน".into());
-            }
+            if CANCEL_FLAG.load(Ordering::SeqCst) { kill_pid(llama_child_pid); return Err("ผู้ใช้ยกเลิกการทำงาน".into()); }
             if let Ok(Some(exit_st)) = child.try_wait() {
                 let err_txt = last_llama_err.lock().map(|g| g.clone()).unwrap_or_default();
                 return Err(format!("llama-server หยุดทำงานกลางคัน ({}): {}", exit_st, err_txt));
             }
             if let Ok(r) = client.get("http://127.0.0.1:18080/health").send().await {
-                if r.status().is_success() {
-                    ready = true;
-                    break;
-                }
+                if r.status().is_success() { ready = true; break; }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -375,14 +286,14 @@ pub async fn run_transcribe_and_translate(
         }
         "http://127.0.0.1:18080/v1/chat/completions".to_string()
     } else {
-        if preset.api_url.trim().is_empty() {
-            return Err("กรุณากรอก API URL ก่อนเริ่มแปล".into());
-        }
+        if preset.api_url.trim().is_empty() { return Err("กรุณากรอก API URL ก่อนเริ่มแปล".into()); }
         preset.api_url.clone()
     };
 
+    let originals: Vec<String> = subtitles.iter().map(|s| s.original.clone()).collect();
     let total = subtitles.len();
     let mut consecutive_errors = 0usize;
+
     for (idx, sub) in subtitles.iter_mut().enumerate() {
         if CANCEL_FLAG.load(Ordering::SeqCst) {
             kill_pid(llama_child_pid);
@@ -390,12 +301,23 @@ pub async fn run_transcribe_and_translate(
             return Err("ผู้ใช้ยกเลิกการทำงาน".into());
         }
         let pct = 60.0 + ((idx + 1) as f64 / total as f64) * 38.0;
+        let prev_ctx = if idx > 0 { originals[idx - 1].as_str() } else { "(เริ่มต้นคลิป)" };
+        let next_ctx = if idx + 1 < total { originals[idx + 1].as_str() } else { "(จบคลิป)" };
+        let user_prompt = format!(
+            "บริบทก่อนหน้า: {}\n[แปลประโยคนี้]: {}\nบริบทถัดไป: {}",
+            prev_ctx, sub.original, next_ctx
+        );
+
         let body = serde_json::json!({
             "model": if preset.engine_type == "api" { &preset.api_model } else { "local" },
             "temperature": preset.temperature,
+            "top_p": preset.top_p,
+            "top_k": preset.top_k,
+            "min_p": preset.min_p,
+            "repeat_penalty": preset.repeat_penalty,
             "messages": [
-                { "role": "system", "content": format!("{} ตอบเฉพาะคำแปลภาษาไทยสั้นๆ กระชับ ไม่ต้องอธิบายเพิ่ม", preset.system_prompt) },
-                { "role": "user", "content": sub.original }
+                { "role": "system", "content": format!("{} แปลเฉพาะบรรทัด [แปลประโยคนี้] เป็นภาษาไทยที่ลื่นไหลเป็นธรรมชาติ ตอบเฉพาะคำแปลภาษาไทยเท่านั้น ห้ามอธิบายเพิ่ม ห้ามใส่คำว่า [แปลประโยคนี้]", preset.system_prompt) },
+                { "role": "user", "content": user_prompt }
             ]
         });
 
@@ -410,26 +332,19 @@ pub async fn run_transcribe_and_translate(
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
                     if let Some(txt) = json["choices"][0]["message"]["content"].as_str() {
                         let cleaned = strip_think_tags(txt);
-                        if !cleaned.is_empty() {
-                            sub.translated = cleaned;
-                        }
+                        if !cleaned.is_empty() { sub.translated = cleaned; }
                     }
                 }
-                emit_progress(
-                    app,
-                    pct,
-                    &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total),
-                    &format!("#{}: {} → {}", sub.id, sub.original, sub.translated),
-                );
+                emit_progress(app, pct, &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total), &format!("#{}: {} → {}", sub.id, sub.original, sub.translated));
             }
             Ok(resp) => {
                 consecutive_errors += 1;
                 let st = resp.status();
-                emit_progress(app, pct, &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total), &format!("#{} เซิร์ฟเวอร์ตอบกลับผิดพลาด: {}", sub.id, st));
+                emit_progress(app, pct, &format!("ขั้นที่ 3/3: กำลังแปลภาษา ({}/{})", idx + 1, total), &format!("#{} ผิดพลาด: HTTP {}", sub.id, st));
                 if consecutive_errors >= 3 {
                     kill_pid(llama_child_pid);
                     ACTIVE_PID.store(0, Ordering::SeqCst);
-                    return Err(format!("แปลภาษาไม่สำเร็จ (สถานะ HTTP {})", st));
+                    return Err(format!("แปลภาษาไม่สำเร็จ (HTTP {})", st));
                 }
             }
             Err(e) => {
@@ -438,7 +353,7 @@ pub async fn run_transcribe_and_translate(
                 if consecutive_errors >= 3 {
                     kill_pid(llama_child_pid);
                     ACTIVE_PID.store(0, Ordering::SeqCst);
-                    return Err(format!("เชื่อมต่อระบบแปลภาษาไม่ได้: {}", e));
+                    return Err(format!("เชื่อมต่อระบบแปลไม่ได้: {}", e));
                 }
             }
         }
@@ -447,6 +362,5 @@ pub async fn run_transcribe_and_translate(
     kill_pid(llama_child_pid);
     ACTIVE_PID.store(0, Ordering::SeqCst);
     emit_progress(app, 100.0, "เสร็จสมบูรณ์! เคลียร์ VRAM เรียบร้อย", "กำลังเปิดหน้าแก้ไขซับไตเติล...");
-
     Ok(PipelineResult { subtitles, total_words })
 }
