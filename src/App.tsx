@@ -24,6 +24,36 @@ interface ModelPreset {
   mode: "Fast" | "DeepThink"; system_prompt: string;
 }
 
+const DEFAULT_WHISPER_PARAMS =
+  "--device cuda --compute_type int8 --beam_size 5 --vad_filter true --vad_threshold 0.25 --word_timestamps true";
+
+const WHISPER_HELP_TEXT = `Purfview Faster Whisper XXL
+
+[--device DEVICE]
+[--compute_type COMPUTE_TYPE]
+[--verbose VERBOSE]
+[--language_detection_threshold LANGUAGE_DETECTION_THRESHOLD]
+[--language_detection_segments LANGUAGE_DETECTION_SEGMENTS]
+[--temperature TEMPERATURE] [--best_of BEST_OF]
+[--beam_size BEAM_SIZE] [--patience PATIENCE]
+[--length_penalty LENGTH_PENALTY]
+[--repetition_penalty REPETITION_PENALTY]
+[--no_repeat_ngram_size NO_REPEAT_NGRAM_SIZE]
+[--suppress_blank SUPPRESS_BLANK]
+[--suppress_tokens SUPPRESS_TOKENS]
+[--initial_prompt INITIAL_PROMPT]
+[--prefix PREFIX]
+[--condition_on_previous_text CONDITION_ON_PREVIOUS_TEXT]
+[--prompt_reset_on_temperature PROMPT_RESET_ON_TEMPERATURE]
+[--without_timestamps WITHOUT_TIMESTAMPS]
+[--max_initial_timestamp MAX_INITIAL_TIMESTAMP]
+[--temperature_increment_on_fallback TEMPERATURE_INCREMENT_ON_FALLBACK]
+[--compression_ratio_threshold COMPRESSION_RATIO_THRESHOLD]
+[--logprob_threshold LOGPROB_THRESHOLD]
+[--no_speech_threshold NO_SPEECH_THRESHOLD]
+[--vad_filter VAD_FILTER] [--vad_threshold VAD_THRESHOLD]
+[--word_timestamps WORD_TIMESTAMPS]`;
+
 const DEFAULT_PRESET: ModelPreset = {
   preset_name: "LM Studio Exact", engine_type: "local_gguf", model_path: "",
   api_url: "http://127.0.0.1:1234/v1/chat/completions", api_key: "", api_model: "local-model",
@@ -32,6 +62,16 @@ const DEFAULT_PRESET: ModelPreset = {
   repeat_penalty: 1.1, enable_thinking: true, mode: "DeepThink",
   system_prompt: "คุณคือนักแปลซับไตเติลมืออาชีพ แปลเป็นภาษาไทยพูดที่กระชับ ลื่นไหล เป็นธรรมชาติ และตรงบริบท",
 };
+
+function parseCliArgs(input: string): string[] {
+  const regex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
+  const args: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(input)) !== null) {
+    args.push(m[1] ?? m[2] ?? m[0]);
+  }
+  return args;
+}
 
 function srtTimeToSec(t: string): number {
   const parts = t.trim().replace(",", ".").split(":");
@@ -75,6 +115,7 @@ export default function App() {
   const [showEngineModal, setShowEngineModal] = useState(false);
   const [showQuickTransModal, setShowQuickTransModal] = useState(false);
   const [showAdvancedLlm, setShowAdvancedLlm] = useState(true);
+  const [showWhisperHelp, setShowWhisperHelp] = useState(false);
   const [translateEnabled, setTranslateEnabled] = useState(true);
 
   const [engines, setEngines] = useState<EngineStatus>({ ffmpeg: false, whisper: false, llama: false, engines_dir: "", models_dir: "" });
@@ -85,8 +126,10 @@ export default function App() {
   const [localModels, setLocalModels] = useState<string[]>([]);
 
   const [sourceLang, setSourceLang] = useState("zh");
-  const [whisperSensitivity, setWhisperSensitivity] = useState<"balanced" | "sensitive" | "off">("sensitive");
-  const [whisperBeamSize, setWhisperBeamSize] = useState(5);
+  const [whisperParams, setWhisperParams] = useState(() => {
+    try { return localStorage.getItem("substudio_whisper_params") || DEFAULT_WHISPER_PARAMS; }
+    catch { return DEFAULT_WHISPER_PARAMS; }
+  });
   const [preset, setPreset] = useState<ModelPreset>(DEFAULT_PRESET);
   const [savedPresets, setSavedPresets] = useState<ModelPreset[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
@@ -130,6 +173,10 @@ export default function App() {
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const subLogEndRef = useRef<HTMLDivElement | null>(null);
   const subRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    try { localStorage.setItem("substudio_whisper_params", whisperParams); } catch {}
+  }, [whisperParams]);
 
   const refreshEnginesAndModels = () => {
     invoke<EngineStatus>("check_engines_status").then(setEngines).catch(() => {});
@@ -268,7 +315,7 @@ export default function App() {
     const path = await save({ defaultPath: videoPath ? videoPath.replace(/\.[^/.]+$/, ".subproj.json") : "project.subproj.json", filters: [{ name: "SubStudio Project", extensions: ["json"] }] });
     if (!path) return;
     const payload = {
-      version: "0.5.2", videoPath, subtitles, totalWords, preset,
+      version: "0.5.3", videoPath, subtitles, totalWords, preset, whisperParams,
       style: { fontName, fontSize, fontColor, outlineColor, subBold, subItalic, outlineWidth, subShadow, subBgBox, subAlign, marginV, marginH },
     };
     try { await invoke("save_text_file", { path, content: JSON.stringify(payload, null, 2) }); alert("บันทึกโปรเจกต์เรียบร้อยแล้วครับ!"); }
@@ -284,6 +331,7 @@ export default function App() {
       if (data.videoPath) { setVideoPath(data.videoPath); setVideoSrc(convertFileSrc(data.videoPath)); }
       if (Array.isArray(data.subtitles)) setSubtitles(data.subtitles);
       if (typeof data.totalWords === "number") setTotalWords(data.totalWords);
+      if (typeof data.whisperParams === "string") setWhisperParams(data.whisperParams);
       if (data.preset) setPreset({ ...DEFAULT_PRESET, ...data.preset });
       if (data.style) {
         setFontName(data.style.fontName ?? "Tahoma"); setFontSize(data.style.fontSize ?? 28);
@@ -341,14 +389,7 @@ export default function App() {
     setShowConfigModal(false); setStep("processing");
     setPipelinePercent(0); setPipelineLogs([]);
     setStatusMsg("กำลังเตรียมถอดเสียง (GPU)...");
-    const whisperArgs = ["--beam_size", String(whisperBeamSize)];
-    if (whisperSensitivity === "balanced") {
-      whisperArgs.push("--vad_filter", "true", "--vad_threshold", "0.35", "--no_speech_threshold", "0.75");
-    } else if (whisperSensitivity === "sensitive") {
-      whisperArgs.push("--vad_filter", "true", "--vad_threshold", "0.2", "--no_speech_threshold", "0.85", "--condition_on_previous_text", "false");
-    } else {
-      whisperArgs.push("--vad_filter", "false", "--no_speech_threshold", "0.9");
-    }
+    const whisperArgs = parseCliArgs(whisperParams);
     try {
       const res: any = await invoke("start_sub_and_translate", { videoPath, sourceLang, whisperArgs, preset, translate: translateEnabled });
       setSubtitles(res.subtitles || []); setTotalWords(res.total_words || 0);
@@ -427,7 +468,7 @@ export default function App() {
               <Sparkles className="w-4 h-4 text-white" />
             </div>
             <span className="bg-gradient-to-r from-white via-indigo-200 to-violet-300 bg-clip-text text-transparent">SubStudio</span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.2 PRO</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.3 PRO</span>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -780,24 +821,42 @@ export default function App() {
               <h3 className="text-lg font-bold flex items-center gap-2"><Sliders className="w-5 h-5 text-indigo-400" /> ตั้งค่าถอดซับ & โมเดล (LM Studio Style)</h3>
               <button onClick={() => setShowConfigModal(false)}>✕</button>
             </div>
-            <div className="grid grid-cols-3 gap-3 bg-slate-950/60 p-3.5 rounded-2xl border border-white/10 text-xs">
-              <label className="space-y-1"><span className="text-slate-400">ภาษาต้นฉบับ</span>
-                <select value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="w-full border border-white/10 rounded-lg px-2.5 py-2 text-sm">
-                  <option value="en">อังกฤษ → ไทย</option><option value="zh">จีน → ไทย</option>
-                  <option value="ja">ญี่ปุ่น → ไทย</option><option value="ko">เกาหลี → ไทย</option>
-                </select>
-              </label>
-              <label className="space-y-1"><span className="text-slate-400">ความไวถอดเสียงพูด (Whisper)</span>
-                <select value={whisperSensitivity} onChange={(e) => setWhisperSensitivity(e.target.value as any)} className="w-full border border-white/10 rounded-lg px-2.5 py-2 text-sm">
-                  <option value="sensitive">🔊 ละเอียดสุด (แนะนำ/กันเสียงเบาหลุด)</option>
-                  <option value="balanced">🎯 สมดุล (ตัดเสียงเงียบพอดีๆ)</option>
-                  <option value="off">🎙️ ปิด VAD (ถอดทุกเสียงไม่ตัดทิ้ง)</option>
-                </select>
-              </label>
-              <label className="space-y-1"><span className="text-slate-400">Beam Size (ความแม่น)</span>
-                <input type="number" value={whisperBeamSize} onChange={(e) => setWhisperBeamSize(Number(e.target.value))} className="w-full border border-white/10 rounded-lg px-2.5 py-2 text-sm" />
-              </label>
+
+            <div className="bg-slate-950/60 p-3.5 rounded-2xl border border-white/10 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-3">
+                <label className="flex items-center gap-2">
+                  <span className="text-slate-400 font-semibold">ภาษาต้นฉบับ:</span>
+                  <select value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="border border-white/10 rounded-lg px-2.5 py-1.5 text-sm">
+                    <option value="en">อังกฤษ → ไทย</option><option value="zh">จีน → ไทย</option>
+                    <option value="ja">ญี่ปุ่น → ไทย</option><option value="ko">เกาหลี → ไทย</option>
+                  </select>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setWhisperParams(DEFAULT_WHISPER_PARAMS)} className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 transition">รีเซ็ตค่าเริ่มต้น</button>
+                  <button onClick={() => setShowWhisperHelp(!showWhisperHelp)} className="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-indigo-300 font-semibold transition">
+                    {showWhisperHelp ? "ซ่อน HELP" : "📖 HELP"}
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">PARAMETERS (Purfview Faster Whisper XXL)</div>
+                <input
+                  value={whisperParams}
+                  onChange={(e) => setWhisperParams(e.target.value)}
+                  placeholder="--device cuda --compute_type int8 --beam_size 5 ..."
+                  className="w-full border border-white/15 rounded-xl px-3 py-2 font-mono text-xs text-slate-100 focus:border-indigo-400 outline-none"
+                />
+              </div>
+              {showWhisperHelp && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold tracking-wider text-slate-400 uppercase">HELP</div>
+                  <pre className="h-44 overflow-y-auto bg-slate-950 border border-white/10 rounded-xl p-3 font-mono text-[11px] text-slate-300 whitespace-pre-wrap select-text leading-relaxed">
+                    {WHISPER_HELP_TEXT}
+                  </pre>
+                </div>
+              )}
             </div>
+
             {translateEnabled && (
               <div className="space-y-3">
                 <div className="flex gap-2">
