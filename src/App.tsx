@@ -68,7 +68,7 @@ function parseCliArgs(input: string): string[] {
   const args: string[] = [];
   let m: RegExpExecArray | null;
   while ((m = regex.exec(input)) !== null) {
-    args.push(m[1] ?? m[2] ?? m[0]);
+    args.push(m ?? m[2] ?? m[0]);
   }
   return args;
 }
@@ -130,6 +130,7 @@ export default function App() {
     try { return localStorage.getItem("substudio_whisper_params") || DEFAULT_WHISPER_PARAMS; }
     catch { return DEFAULT_WHISPER_PARAMS; }
   });
+
   const [preset, setPreset] = useState<ModelPreset>(DEFAULT_PRESET);
   const [savedPresets, setSavedPresets] = useState<ModelPreset[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
@@ -439,12 +440,18 @@ export default function App() {
     ? "none"
     : `${ow}px 0 0 ${outlineColor}, -${ow}px 0 0 ${outlineColor}, 0 ${ow}px 0 ${outlineColor}, 0 -${ow}px 0 ${outlineColor}, ${sh}px ${sh}px ${sh + 1}px rgba(0,0,0,0.85)`;
 
-  const stageSteps = [
-    { icon: "🎙️", label: "ถอดเสียง", done: pipelinePercent >= 50, active: pipelinePercent < 50 },
-    { icon: "🧹", label: "เคลียร์ VRAM", done: pipelinePercent >= 55, active: pipelinePercent >= 50 && pipelinePercent < 55 },
-    { icon: "🧠", label: "แปลภาษา", done: pipelinePercent >= 100, active: pipelinePercent >= 55 && pipelinePercent < 100 },
-    { icon: "✅", label: "เสร็จสิ้น", done: pipelinePercent >= 100, active: pipelinePercent >= 100 },
-  ];
+  const stageSteps = translateEnabled
+    ? [
+        { icon: "🎙️", label: "ถอดเสียง", done: pipelinePercent >= 50, active: pipelinePercent < 50 },
+        { icon: "🧹", label: "เคลียร์ VRAM", done: pipelinePercent >= 55, active: pipelinePercent >= 50 && pipelinePercent < 55 },
+        { icon: "🧠", label: "แปลภาษา", done: pipelinePercent >= 100, active: pipelinePercent >= 55 && pipelinePercent < 100 },
+        { icon: "✅", label: "เสร็จสิ้น", done: pipelinePercent >= 100, active: pipelinePercent >= 100 },
+      ]
+    : [
+        { icon: "🎙️", label: "ถอดเสียง", done: pipelinePercent >= 50, active: pipelinePercent < 50 },
+        { icon: "🧹", label: "เคลียร์ VRAM", done: pipelinePercent >= 95, active: pipelinePercent >= 50 && pipelinePercent < 95 },
+        { icon: "✅", label: "เสร็จสิ้น", done: pipelinePercent >= 100, active: pipelinePercent >= 100 },
+      ];
 
   const subPct = subsetProgress?.percent ?? 0;
   const subsetSteps = [
@@ -529,7 +536,7 @@ export default function App() {
       {step === "processing" && (
         <main className="flex-1 flex flex-col items-center justify-center p-8">
           <div className="w-full max-w-2xl bg-slate-900/70 backdrop-blur-2xl border border-white/10 rounded-3xl p-6 space-y-5 shadow-2xl">
-            <div className="grid grid-cols-4 gap-2.5">
+            <div className={`grid gap-2.5 ${translateEnabled ? "grid-cols-4" : "grid-cols-3"}`}>
               {stageSteps.map((st, idx) => (
                 <div key={idx} className={`flex flex-col items-center p-3 rounded-2xl border text-center transition-all ${st.done ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-300" : st.active ? "bg-indigo-500/20 border-indigo-400 text-indigo-200 shadow-lg shadow-indigo-500/20 animate-pulse" : "bg-white/5 border-white/5 text-slate-500"}`}>
                   <span className="text-2xl mb-1">{st.icon}</span><span className="text-xs font-semibold">{st.label}</span>
