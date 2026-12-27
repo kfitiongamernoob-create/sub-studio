@@ -68,7 +68,7 @@ function parseCliArgs(input: string): string[] {
   const args: string[] = [];
   let m: RegExpExecArray | null;
   while ((m = regex.exec(input)) !== null) {
-    args.push(m ?? m[2] ?? m[0]);
+    args.push(m[1] ?? m[2] ?? m[0]);
   }
   return args;
 }
@@ -130,7 +130,6 @@ export default function App() {
     try { return localStorage.getItem("substudio_whisper_params") || DEFAULT_WHISPER_PARAMS; }
     catch { return DEFAULT_WHISPER_PARAMS; }
   });
-
   const [preset, setPreset] = useState<ModelPreset>(DEFAULT_PRESET);
   const [savedPresets, setSavedPresets] = useState<ModelPreset[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
