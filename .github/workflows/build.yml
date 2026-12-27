@@ -61,7 +61,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'SubStudio v__VERSION__'
           releaseBody: 'ดาวน์โหลดไฟล์ติดตั้งสำหรับ Windows (.exe) และ Linux (.AppImage / .deb) ด้านล่าง'
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
