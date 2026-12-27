@@ -120,6 +120,9 @@ export default function App() {
 
   const [engines, setEngines] = useState<EngineStatus>({ ffmpeg: false, whisper: false, llama: false, engines_dir: "", models_dir: "" });
   const [dlProgress, setDlProgress] = useState<DownloadProgress | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<DownloadProgress | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updateTargetVer, setUpdateTargetVer] = useState("");
   const [installingEngine, setInstallingEngine] = useState("");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [modelUrlInput, setModelUrlInput] = useState("");
@@ -193,7 +196,10 @@ export default function App() {
     refreshEnginesAndModels();
     invoke<string[]>("list_system_fonts").then((f) => { if (f?.length) setSystemFonts(f); }).catch(() => {});
     invoke<ModelPreset[]>("load_model_presets").then((l) => setSavedPresets(l || [])).catch(() => {});
-    const u1 = listen<DownloadProgress>("download-progress", (e) => setDlProgress(e.payload));
+    const u1 = listen<DownloadProgress>("download-progress", (e) => {
+      if (e.payload.target === "update") setUpdateProgress(e.payload);
+      else setDlProgress(e.payload);
+    });
     const u2 = listen<PipelineProgress>("pipeline-progress", (e) => {
       setPipelinePercent(e.payload.percent);
       setStatusMsg(e.payload.stage);
@@ -240,9 +246,17 @@ export default function App() {
     try {
       const info: any = await invoke("check_app_update");
       if (info.has_update) {
-        if (confirm(`พบเวอร์ชันใหม่ v${info.latest_version} (ปัจจุบัน v${info.current_version})\nต้องการดาวน์โหลดและอัปเดตทันทีหรือไม่?`)) {
-          await invoke("download_and_run_update", { url: info.download_url });
-          alert("ดาวน์โหลดตัวติดตั้งเวอร์ชันใหม่เสร็จแล้ว ระบบกำลังเปิดหน้าต่างติดตั้งให้ครับ");
+        if (confirm(`พบเวอร์ชันใหม่ v${info.latest_version} (ปัจจุบัน v${info.current_version})\nต้องการดาวน์โหลด ติดตั้ง และรีสตาร์ตอัตโนมัติหรือไม่?`)) {
+          setUpdateTargetVer(info.latest_version);
+          setUpdateProgress({ target: "update", downloaded: 0, total: 0, percent: 0, status: "downloading" });
+          setShowUpdateModal(true);
+          try {
+            await invoke("download_and_run_update", { url: info.download_url });
+          } catch (err) {
+            setShowUpdateModal(false);
+            setUpdateProgress(null);
+            alert("อัปเดตไม่สำเร็จ: " + err);
+          }
         }
       } else alert(`คุณใช้เวอร์ชันล่าสุดอยู่แล้ว (v${info.current_version})`);
     } catch (e) { alert("เช็กอัปเดตไม่สำเร็จ: " + e); }
@@ -315,7 +329,7 @@ export default function App() {
     const path = await save({ defaultPath: videoPath ? videoPath.replace(/\.[^/.]+$/, ".subproj.json") : "project.subproj.json", filters: [{ name: "SubStudio Project", extensions: ["json"] }] });
     if (!path) return;
     const payload = {
-      version: "0.5.3", videoPath, subtitles, totalWords, preset, whisperParams,
+      version: "0.5.4", videoPath, subtitles, totalWords, preset, whisperParams,
       style: { fontName, fontSize, fontColor, outlineColor, subBold, subItalic, outlineWidth, subShadow, subBgBox, subAlign, marginV, marginH },
     };
     try { await invoke("save_text_file", { path, content: JSON.stringify(payload, null, 2) }); alert("บันทึกโปรเจกต์เรียบร้อยแล้วครับ!"); }
@@ -459,6 +473,13 @@ export default function App() {
     { icon: "✅", label: "เสร็จสิ้น", done: subPct >= 100, active: subPct >= 100 },
   ];
 
+  const updateStatusLabel =
+    updateProgress?.status === "restarting"
+      ? "ติดตั้งเสร็จสิ้น! กำลังรีสตาร์ตโปรแกรม..."
+      : updateProgress?.status === "installing"
+      ? "กำลังติดตั้งเวอร์ชันใหม่ (อาจมีหน้าต่างให้ยืนยัน)..."
+      : `กำลังดาวน์โหลด SubStudio v${updateTargetVer}...`;
+
   return (
     <div className="h-screen overflow-hidden flex flex-col text-slate-100">
       <header className="h-14 shrink-0 border-b border-white/10 px-5 flex items-center justify-between bg-slate-950/60 backdrop-blur-xl">
@@ -474,7 +495,7 @@ export default function App() {
               <Sparkles className="w-4 h-4 text-white" />
             </div>
             <span className="bg-gradient-to-r from-white via-indigo-200 to-violet-300 bg-clip-text text-transparent">SubStudio</span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.3 PRO</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 font-semibold">v0.5.4 PRO</span>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -488,8 +509,8 @@ export default function App() {
                 className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 transition"><Download className="w-3.5 h-3.5" /> Export วิดีโอ</button>
             </>
           )}
-          <button disabled={checkingUpdate} onClick={handleCheckUpdate} className="px-2.5 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 disabled:opacity-50 border border-white/10 flex items-center gap-1 transition">
-            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} /> อัปเดต
+          <button disabled={checkingUpdate || showUpdateModal} onClick={handleCheckUpdate} className="px-2.5 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 disabled:opacity-50 border border-white/10 flex items-center gap-1 transition">
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate || showUpdateModal ? "animate-spin" : ""}`} /> อัปเดต
           </button>
           <button onClick={() => setShowEngineModal(true)} className={`px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 border transition ${allReady ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300" : "bg-amber-500/10 border-amber-500/40 text-amber-300"}`}>
             <Wrench className="w-3.5 h-3.5" /> {allReady ? "พร้อม (3/3)" : "โหลดเครื่องมือ"}
@@ -706,6 +727,35 @@ export default function App() {
             </div>
           </div>
         </main>
+      )}
+
+      {showUpdateModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-slate-900/95 border border-indigo-400/30 rounded-3xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+            <h3 className="text-lg font-bold flex items-center gap-2">
+              <RefreshCw className="w-5 h-5 text-indigo-400 animate-spin" />
+              กำลังอัปเดต SubStudio v{updateTargetVer}
+            </h3>
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs text-indigo-200">
+                <span>{updateStatusLabel}</span>
+                <span className="font-bold text-emerald-400">{(updateProgress?.percent ?? 0).toFixed(1)}%</span>
+              </div>
+              <div className="w-full h-3 bg-slate-950 rounded-full overflow-hidden border border-white/10">
+                <div
+                  className="h-full bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-400 transition-all duration-200"
+                  style={{ width: `${Math.min(100, updateProgress?.percent ?? 0)}%` }}
+                />
+              </div>
+              {updateProgress && updateProgress.total > 0 && updateProgress.status === "downloading" && (
+                <div className="text-right text-[11px] text-slate-400 font-mono">
+                  {(updateProgress.downloaded / 1048576).toFixed(1)} MB / {(updateProgress.total / 1048576).toFixed(1)} MB
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-slate-400">กรุณาอย่าปิดโปรแกรม ระบบจะติดตั้งและรีสตาร์ตเข้าเวอร์ชันใหม่ให้อัตโนมัติครับ</p>
+          </div>
+        </div>
       )}
 
       {showQuickTransModal && (
