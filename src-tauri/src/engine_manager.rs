@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-const APP_VERSION: &str = "0.2.4";
+const APP_VERSION: &str = "0.5.4";
 const GITHUB_REPO: &str = "kfitiongamernoob-create/sub-studio";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,7 +120,7 @@ pub fn list_downloaded_models(app: &AppHandle) -> Vec<String> {
 }
 
 async fn stream_download(app: &AppHandle, target: &str, url: &str, dest: &Path) -> Result<(), String> {
-    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.3").build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent("SubStudio/0.5.4").build().map_err(|e| e.to_string())?;
     let resp = client.get(url).send().await.map_err(|e| format!("ดาวน์โหลดไม่สำเร็จ: {}", e))?;
     if !resp.status().is_success() {
         return Err(format!("เซิร์ฟเวอร์ตอบกลับสถานะผิดพลาด: {}", resp.status()));
@@ -131,11 +132,15 @@ async fn stream_download(app: &AppHandle, target: &str, url: &str, dest: &Path) 
     let mut last_emit: u64 = 0;
     let mut stream = resp.bytes_stream();
 
+    let _ = app.emit("download-progress", DownloadProgress {
+        target: target.to_string(), downloaded: 0, total, percent: 0.0, status: "downloading".into(),
+    });
+
     while let Some(item) = stream.next().await {
         let chunk = item.map_err(|e| format!("การเชื่อมต่อขาดหาย: {}", e))?;
         file.write_all(&chunk).map_err(|e| e.to_string())?;
         downloaded += chunk.len() as u64;
-        if downloaded - last_emit >= 512 * 1024 || (total > 0 && downloaded >= total) {
+        if downloaded - last_emit >= 128 * 1024 || (total > 0 && downloaded >= total) {
             last_emit = downloaded;
             let percent = if total > 0 { (downloaded as f64 / total as f64) * 100.0 } else { 0.0 };
             let _ = app.emit("download-progress", DownloadProgress {
@@ -143,6 +148,7 @@ async fn stream_download(app: &AppHandle, target: &str, url: &str, dest: &Path) 
             });
         }
     }
+    let _ = file.flush();
     Ok(())
 }
 
@@ -183,186 +189,4 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     {
         use std::os::unix::fs::PermissionsExt;
         for bin in ["ffmpeg", "llama-server", "faster-whisper-xxl", "whisper-faster-xxl"] {
-            if let Some(p) = find_binary_recursive(dest_dir, &[bin]) {
-                if let Ok(meta) = fs::metadata(&p) {
-                    let mut perms = meta.permissions();
-                    perms.set_mode(0o755);
-                    let _ = fs::set_permissions(&p, perms);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn is_archive_file(lower: &str) -> bool {
-    lower.ends_with(".zip")
-        || lower.ends_with(".tar.gz")
-        || lower.ends_with(".tgz")
-        || lower.ends_with(".tar.xz")
-        || lower.ends_with(".7z")
-}
-
-async fn find_github_asset_candidates(api_url: &str, candidates: &[&[&str]]) -> Result<(String, String), String> {
-    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.3").build().map_err(|e| e.to_string())?;
-    let json: serde_json::Value = client.get(api_url).send().await
-        .map_err(|e| format!("เชื่อมต่อ GitHub ไม่สำเร็จ: {}", e))?
-        .json().await.map_err(|e| format!("อ่านข้อมูล Release ไม่สำเร็จ: {}", e))?;
-
-    let releases: Vec<&serde_json::Value> = if let Some(arr) = json.as_array() { arr.iter().collect() } else { vec![&json] };
-    for keys in candidates {
-        for rel in &releases {
-            if let Some(assets) = rel["assets"].as_array() {
-                for asset in assets {
-                    if let (Some(name), Some(url)) = (asset["name"].as_str(), asset["browser_download_url"].as_str()) {
-                        let lower = name.to_lowercase();
-                        if !is_archive_file(&lower)
-                            || lower.contains("cudart")
-                            || lower.contains("arm64")
-                            || lower.contains("aarch64")
-                            || lower.contains("s390x")
-                            || lower.contains("riscv")
-                        {
-                            continue;
-                        }
-                        if keys.iter().all(|k| lower.contains(&k.to_lowercase())) {
-                            return Ok((name.to_string(), url.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Err("ไม่พบไฟล์ดาวน์โหลดที่ตรงกับระบบปฏิบัติการนี้บน GitHub Releases".into())
-}
-
-pub async fn install_engine(app: &AppHandle, engine: &str) -> Result<String, String> {
-    let is_win = cfg!(target_os = "windows");
-    let (filename, url, sub) = match engine {
-        "ffmpeg" => {
-            if is_win { ("ffmpeg.zip".into(), "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip".into(), "ffmpeg") }
-            else { ("ffmpeg.tar.xz".into(), "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz".into(), "ffmpeg") }
-        }
-        "llama" => {
-            let candidates: Vec<&[&str]> = if is_win {
-                vec![
-                    &["win", "vulkan", "x64"],
-                    &["win", "cuda", "x64"],
-                    &["win", "avx2", "x64"],
-                    &["win", "x64"],
-                ]
-            } else {
-                vec![
-                    &["ubuntu", "vulkan", "x64"],
-                    &["ubuntu", "vulkan", "x86_64"],
-                    &["ubuntu", "x64"],
-                    &["ubuntu", "x86_64"],
-                    &["linux", "vulkan", "x64"],
-                    &["linux", "x64"],
-                    &["linux", "x86_64"],
-                    &["ubuntu"],
-                ]
-            };
-            let (n, u) = find_github_asset_candidates(
-                "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5",
-                &candidates,
-            ).await?;
-            (n, u, "llama")
-        }
-        "whisper" => {
-            let candidates: Vec<&[&str]> = if is_win {
-                vec![&["faster-whisper-xxl", "windows"], &["faster-whisper-xxl", "win"]]
-            } else {
-                vec![&["faster-whisper-xxl", "linux"]]
-            };
-            let (n, u) = find_github_asset_candidates(
-                "https://api.github.com/repos/Purfview/whisper-standalone-win/releases",
-                &candidates,
-            ).await?;
-            (n, u, "whisper")
-        }
-        _ => return Err("ไม่รู้จักเครื่องมือที่ระบุ".into()),
-    };
-
-    let base = engines_dir(app);
-    let archive_path = base.join(&filename);
-    let dest_dir = base.join(sub);
-
-    stream_download(app, engine, &url, &archive_path).await?;
-    let _ = app.emit("download-progress", DownloadProgress {
-        target: engine.into(), downloaded: 0, total: 0, percent: 100.0, status: "extracting".into(),
-    });
-
-    let a_clone = archive_path.clone();
-    let d_clone = dest_dir.clone();
-    tokio::task::spawn_blocking(move || extract_archive(&a_clone, &d_clone))
-        .await.map_err(|e| format!("เกิดข้อผิดพลาดระหว่างแตกไฟล์: {}", e))??;
-
-    let _ = fs::remove_file(&archive_path);
-    let _ = app.emit("download-progress", DownloadProgress {
-        target: engine.into(), downloaded: 0, total: 0, percent: 100.0, status: "done".into(),
-    });
-    Ok(resolve_binary(app, engine))
-}
-
-pub async fn download_model_from_url(app: &AppHandle, url: &str) -> Result<String, String> {
-    let clean_url = url.trim();
-    if !clean_url.starts_with("http://") && !clean_url.starts_with("https://") {
-        return Err("กรุณาวางลิงก์ที่ขึ้นต้นด้วย http:// หรือ https://".into());
-    }
-    let raw_name = clean_url.split('?').next().unwrap_or(clean_url).split('/').last().unwrap_or("downloaded_model.gguf");
-    let filename = if raw_name.to_lowercase().ends_with(".gguf") { raw_name.to_string() } else { format!("{}.gguf", raw_name) };
-    let dest = models_dir(app).join(&filename);
-    stream_download(app, "model", clean_url, &dest).await?;
-    let _ = app.emit("download-progress", DownloadProgress {
-        target: "model".into(), downloaded: 0, total: 0, percent: 100.0, status: "done".into(),
-    });
-    Ok(dest.to_string_lossy().to_string())
-}
-
-pub async fn check_app_update() -> Result<UpdateInfo, String> {
-    let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
-    let client = reqwest::Client::builder().user_agent("SubStudio/0.2.3").build().map_err(|e| e.to_string())?;
-    let resp = client.get(&url).send().await.map_err(|e| format!("เช็กอัปเดตไม่สำเร็จ: {}", e))?;
-    if !resp.status().is_success() {
-        return Err("ยังไม่มีเวอร์ชันที่เผยแพร่ (Release) บน GitHub หรือ Repo ตั้งเป็น Private อยู่ครับ".into());
-    }
-    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let tag = json["tag_name"].as_str().unwrap_or("0.0.0").trim_start_matches('v').to_string();
-    let notes = json["body"].as_str().unwrap_or("").to_string();
-    let is_win = cfg!(target_os = "windows");
-    let mut download_url = String::new();
-    if let Some(assets) = json["assets"].as_array() {
-        for a in assets {
-            if let (Some(n), Some(u)) = (a["name"].as_str(), a["browser_download_url"].as_str()) {
-                let l = n.to_lowercase();
-                if (is_win && l.ends_with(".exe")) || (!is_win && (l.ends_with(".deb") || l.ends_with(".appimage"))) {
-                    download_url = u.to_string();
-                    break;
-                }
-            }
-        }
-    }
-    Ok(UpdateInfo {
-        current_version: APP_VERSION.into(),
-        latest_version: tag.clone(),
-        has_update: tag != APP_VERSION && !download_url.is_empty(),
-        download_url,
-        notes,
-    })
-}
-
-pub async fn download_and_run_update(app: &AppHandle, url: &str) -> Result<String, String> {
-    let fname = url.split('/').last().unwrap_or("SubStudio_Update");
-    let dest = std::env::temp_dir().join(fname);
-    stream_download(app, "update", url, &dest).await?;
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new(&dest).spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&dest).spawn();
-    }
-    Ok(dest.to_string_lossy().to_string())
-}
+            if let Some(p) = find_b
