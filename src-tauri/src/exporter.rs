@@ -48,9 +48,10 @@ fn srt_time_to_ass(t: &str) -> String {
     let norm = t.trim().replace(',', ".");
     let parts: Vec<&str> = norm.split(':').collect();
     if parts.len() == 3 {
-        let h: u32 = parts[0].parse().unwrap_or(0);
+        let h: u32 = parts.first().and_then(|v| v.parse().ok()).unwrap_or(0);
         let m = parts.get(1).copied().unwrap_or("00");
-        let sec_parts: Vec<&str> = parts.split('.').collect();
+        let sec_raw = parts.get(2).copied().unwrap_or("00.00");
+        let sec_parts: Vec<&str> = sec_raw.split('.').collect();
         let s = sec_parts.first().copied().unwrap_or("00");
         let ms = sec_parts.get(1).copied().unwrap_or("00");
         let cs = if ms.len() >= 2 { &ms[0..2] } else { "00" };
@@ -95,9 +96,9 @@ fn probe_duration_us(ffmpeg_bin: &str, video_path: &str) -> u64 {
             if let Some(end) = slice.find(',') {
                 let parts: Vec<&str> = slice[..end].trim().split(':').collect();
                 if parts.len() == 3 {
-                    let h: f64 = parts[0].parse().unwrap_or(0.0);
-                    let m: f64 = parts.parse().unwrap_or(0.0);
-                    let s: f64 = parts.parse().unwrap_or(0.0);
+                    let h: f64 = parts.first().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                    let m: f64 = parts.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                    let s: f64 = parts.get(2).and_then(|v| v.parse().ok()).unwrap_or(0.0);
                     return ((h * 3600.0 + m * 60.0 + s) * 1_000_000.0) as u64;
                 }
             }
